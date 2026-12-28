@@ -1,0 +1,9 @@
+services:
+  ai-engine-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: medora-ai-engine-api
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
