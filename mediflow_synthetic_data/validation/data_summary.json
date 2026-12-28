@@ -1,0 +1,62 @@
+{
+  "scenario_timestamp_utc": "2025-06-30T06:00:00+00:00",
+  "seed": 42,
+  "is_synthetic": true,
+  "description": "Synthetic June 2025 operational scenario (NOT live hospital data).",
+  "forecast_timestamps_preserved": true,
+  "all_checks_passed": true,
+  "total_checks": 78,
+  "passed_checks": 78,
+  "failed_checks": 0,
+  "import_ready_counts": {
+    "hospitals": 50,
+    "hospital_resources": 550,
+    "users": 280,
+    "patients": 500,
+    "ambulances": 150,
+    "emergencies": 500,
+    "allocations": 300,
+    "hospital_responses": 214,
+    "audit_logs": 2517
+  },
+  "proposed_schema_counts": {
+    "hospital_staff": 374
+  },
+  "integration_counts": {
+    "hospital_id_mapping.csv": 50,
+    "general_beds_forecast_mapping.csv": 35850,
+    "icu_beds_forecast_mapping.csv": 35850,
+    "emergency_demand_forecast_mapping.csv": 35850
+  },
+  "audit_log_actions": {
+    "hospital.registered": 50,
+    "emergency.created": 500,
+    "allocation.created": 300,
+    "resource.reserved": 273,
+    "allocation.conditionally_accepted": 31,
+    "allocation.accepted": 133,
+    "allocation.completed": 76,
+    "emergency.status_updated": 434,
+    "allocation.rejected": 50,
+    "resource.released": 85,
+    "allocation.cancelled": 17,
+    "allocation.expired": 18,
+    "resource.updated": 550
+  },
+  "allocation_statuses": {
+    "rejected": 50,
+    "pending": 27,
+    "completed": 76,
+    "reserved": 24,
+    "arrived": 30,
+    "confirmed": 24,
+    "expired": 18,
+    "en_route": 34,
+    "cancelled": 17
+  },
+  "hospital_response_decisions": {
+    "rejected": 50,
+    "accepted": 133,
+    "conditional": 31
+  }
+}

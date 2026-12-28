@@ -1,0 +1,51 @@
+hospital_code,hospital_uuid,hospital_name
+H001,17b36d5c-b052-5b0a-a9cd-c469d1e15d9d,Meridian Trauma & Emergency Center Bengaluru
+H002,2a2328d1-649c-5850-aaba-a756af6645ed,St. Jude Emergency Medical Center Mumbai
+H003,c7fdef3f-7538-5b05-a481-35bc970f1184,Vitality Heart & Neuro Center Delhi
+H004,6401e1bb-8a2c-59b4-8ec4-ab98537acef2,Harbor Regional Hospital Hyderabad
+H005,49a23a98-c1ca-5b9a-95a8-ac67aae9c1d1,Meridian Heart & Neuro Center Chennai
+H006,4dea1bcd-096c-511a-9d0e-de0effd1c1f3,Summit Multi-Specialty Hospital Bengaluru
+H007,c46bbcc1-0cb1-592e-8341-dae0f7337971,Harmony Care Hospital Mumbai
+H008,ac983c5e-9937-58a7-ae2b-1038e58e1339,Meridian Medical Institute Delhi
+H009,8b185b6c-68a4-5607-9b66-6ee84c34b0d7,Meridian Heart & Neuro Center Hyderabad
+H010,467f6d54-ee50-5f75-84c4-88ea8cedd9e7,Harmony Heart & Neuro Center Chennai
+H011,7fcc3db8-7838-50ef-afc0-e6761f685873,St. Jude Regional Hospital Bengaluru
+H012,c45b7955-3351-55dd-be3d-d8f3f19ad0d9,Vitality Care Hospital Mumbai
+H013,6b47b3e6-2446-5375-8df5-9e623584b46f,St. Jude Regional Hospital Delhi
+H014,f956f011-c61d-5af4-bc75-cca2f38553bd,Horizon Health City Hyderabad
+H015,84f4a097-8613-58f1-a5e3-72d77a1db0e2,ClearPath Multi-Specialty Hospital Chennai
+H016,5ea9fda2-4296-5884-9e2f-d98d3f7ab6d8,Civic Medical Institute Bengaluru
+H017,4bdedbff-ba4c-5f18-b211-491c83b9369d,St. Jude Medical Institute Mumbai
+H018,bb438bc0-f289-52a6-875b-f590d8ab6939,Pulse Health City Delhi
+H019,c3a4e45f-1432-5139-89db-1dfcae05dd18,Trident Trauma & Emergency Center Hyderabad
+H020,330e4a8d-f64c-59d1-92ff-81be5686156e,Vanguard Regional Hospital Chennai
+H021,0bb6c6f3-fd33-584b-bf21-54dfe9a373c4,Vitality Trauma & Emergency Center Bengaluru
+H022,7a9768cd-8806-5400-b391-f67a5624056e,Harbor Medical Institute Mumbai
+H023,07f3653a-c3c8-58be-8015-37877903bdfd,Lifeline Emergency Medical Center Delhi
+H024,d45cc06b-dfe1-51b0-8efd-b43218f84441,Apex Heart & Neuro Center Hyderabad
+H025,e562dc32-d8c0-5dbb-8973-a8c083205ff4,Solace Emergency Medical Center Chennai
+H026,4d78ca55-0307-5c95-a7ae-6da281fae1c0,PrimeCare Medical Institute Bengaluru
+H027,39cfd94d-56b4-5f30-9320-a47c732b6b3d,Asterix Trauma & Emergency Center Mumbai
+H028,eafb40d5-118a-5ba5-ab0f-905f3eebf393,Unity Trauma & Emergency Center Delhi
+H029,990fb3b6-671d-548c-b979-198edf1539a2,Vanguard Heart & Neuro Center Hyderabad
+H030,be82fad5-3972-52b3-bfc1-62ac485793ac,Pulse Care Hospital Chennai
+H031,1c40fe49-ba33-528b-b814-892ea4bfea7c,Harbor Emergency Medical Center Bengaluru
+H032,8b8c11c1-b269-5d09-a0d2-528f73dc3d5f,Meridian Heart & Neuro Center Mumbai
+H033,84b5f136-585a-5aa4-806a-e5e773dcbbd3,Vitality Care Hospital Delhi
+H034,9d5e025d-b2aa-59fd-9fe5-abe8eef1c09d,Greenfield Surgical Institute Hyderabad
+H035,0caff7c1-6e56-504d-ac7d-f573d85737e8,St. Jude Trauma & Emergency Center Chennai
+H036,06e338fe-b221-596f-a544-e09cfa14dc9d,Unity Care Hospital Bengaluru
+H037,68f90656-5605-52a6-babd-2ac21e33083a,Metro Medical Institute Mumbai
+H038,0759c784-62cf-5f62-9872-f24da427f58f,Vanguard Surgical Institute Delhi
+H039,ace8a95a-290d-59a1-ae1a-0602cc69f2cd,Nova Care Hospital Hyderabad
+H040,3226692f-17a0-5178-8259-7db1fb23abbc,Harmony Health City Chennai
+H041,d742a40c-3127-5903-82b7-3284b924ae13,CareFirst Care Hospital Bengaluru
+H042,59fc9832-e87a-5d79-86f0-882fc9d1c0cc,Lifeline Regional Hospital Mumbai
+H043,731e626e-e049-518f-8b22-4be4b3e1410d,Beacon Surgical Institute Delhi
+H044,90c58948-7800-5ca6-b4a7-7536b63ea555,Apex Surgical Institute Hyderabad
+H045,b823e2d8-826d-5d8f-8857-960fb5522831,Pulse Health City Chennai
+H046,85e3372f-6159-571c-be6b-8ba37e88e5f5,Nova Heart & Neuro Center Bengaluru
+H047,92918251-737a-57d3-ad81-fcbb6ecbf89c,Asterix Health City Mumbai
+H048,855e22e9-66a2-532f-81e8-dae6ca887071,Vanguard Emergency Medical Center Delhi
+H049,c6d73b25-b4b1-5bdd-9411-ebf1efeb0612,Greenfield Care Hospital Hyderabad
+H050,f6b60b63-cee4-5479-af98-0231236e755c,Sunrise Multi-Specialty Hospital Chennai
