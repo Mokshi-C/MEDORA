@@ -510,6 +510,7 @@ def make_nodes(deps: Optional[OrchestratorDependencies] = None) -> Dict[str, Cal
                 )
                 return {
                     "escalation_report": esc.model_dump(mode="json"),
+                    "paused_at_utc": d.clock_fn().astimezone(timezone.utc).isoformat(),
                     "warnings": list(esc.warnings),
                     "node_audit_log": [_audit("escalation", "PASS", started, t0, msg, d.clock_fn)],
                 }
@@ -518,6 +519,7 @@ def make_nodes(deps: Optional[OrchestratorDependencies] = None) -> Dict[str, Cal
                 return {
                     "pipeline_status": "COMPONENT_FAILURE_ESCALATED",
                     "error_stage": "escalation",
+                    "paused_at_utc": d.clock_fn().astimezone(timezone.utc).isoformat(),
                     "errors": [_err("escalation", type(exc).__name__, str(exc))],
                     "warnings": [f"ESCALATION_FAILURE:{msg}"],
                     "node_audit_log": [_audit("escalation", "FAILED", started, t0, msg, d.clock_fn)],
@@ -531,6 +533,7 @@ def make_nodes(deps: Optional[OrchestratorDependencies] = None) -> Dict[str, Cal
         )
         return {
             "escalation_report": None,
+            "paused_at_utc": d.clock_fn().astimezone(timezone.utc).isoformat(),
             "warnings": [f"UPSTREAM_ESCALATION:{p_status}"],
             "node_audit_log": [_audit("escalation", "PASS", started, t0, msg, d.clock_fn)],
         }
@@ -656,16 +659,18 @@ def make_nodes(deps: Optional[OrchestratorDependencies] = None) -> Dict[str, Cal
         ):
             try:
                 esc_obj = EscalationReport.model_validate(esc_raw)
+                updated_records = []
                 for rec in esc_obj.escalation_records:
-                    if rec.status == EscalationStatus.PENDING_HUMAN_REVIEW:
-                        esc_obj = record_human_escalation_action(
-                            report=esc_obj,
-                            emergency_id=rec.emergency_id,
+                    if rec.escalation_status == EscalationStatus.PENDING_HUMAN_REVIEW:
+                        rec = record_human_escalation_action(
+                            record=rec,
                             new_status=EscalationStatus.ESCALATED_EXTERNAL,
                             reviewer_id=decision.reviewer_id,
                             reviewer_note=decision.reviewer_note,
-                            action_timestamp_utc=decision.decided_at_utc,
+                            timestamp_utc=decision.decided_at_utc,
                         )
+                    updated_records.append(rec)
+                esc_obj = esc_obj.model_copy(update={"escalation_records": updated_records})
                 updated_esc_raw = esc_obj.model_dump(mode="json")
             except Exception:
                 # Preserve original escalation report if transition already applied or invalid.
