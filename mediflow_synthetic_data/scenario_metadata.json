@@ -1,0 +1,7 @@
+{
+  "scenario_timestamp_utc": "2025-06-30T06:00:00+00:00",
+  "seed": 42,
+  "is_synthetic": true,
+  "description": "Synthetic June 2025 operational scenario (NOT live hospital data).",
+  "forecast_timestamps_preserved": true
+}
