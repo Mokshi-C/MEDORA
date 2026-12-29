@@ -1,0 +1,123 @@
+{
+  "synthetic_only": true,
+  "seed": 20261225,
+  "hospital_count": 50,
+  "period_start_utc": "2025-01-01 00:00:00+00:00",
+  "period_end_utc_inclusive": "2025-06-29 23:00:00+00:00",
+  "hours_per_hospital": 4320,
+  "datasets": {
+    "synthetic_hospital_master.csv": {
+      "records": 50,
+      "columns": [
+        "hospital_id",
+        "hospital_name",
+        "hospital_type",
+        "offers_cardiology",
+        "offers_neurology",
+        "offers_trauma_care",
+        "offers_orthopaedics",
+        "offers_emergency_care",
+        "offers_critical_care",
+        "city",
+        "state",
+        "latitude",
+        "longitude",
+        "address",
+        "total_bed_capacity",
+        "general_bed_capacity",
+        "icu_bed_capacity",
+        "emergency_bed_capacity",
+        "ventilator_capacity",
+        "hospital_contact",
+        "operating_status",
+        "is_synthetic"
+      ]
+    },
+    "synthetic_bed_occupancy.csv": {
+      "records": 216000,
+      "columns": [
+        "hospital_id",
+        "timestamp",
+        "hospital_type",
+        "total_general_beds",
+        "operational_general_beds",
+        "occupied_general_beds",
+        "available_general_beds",
+        "total_icu_beds",
+        "operational_icu_beds",
+        "occupied_icu_beds",
+        "available_icu_beds",
+        "reserved_beds",
+        "blocked_beds",
+        "emergency_ward_occupancy",
+        "day_of_week",
+        "hour",
+        "is_weekend",
+        "is_synthetic"
+      ]
+    },
+    "synthetic_emergency_demand.csv": {
+      "records": 216000,
+      "columns": [
+        "hospital_id",
+        "timestamp",
+        "emergency_arrivals",
+        "cardiac_cases",
+        "trauma_cases",
+        "respiratory_cases",
+        "neurological_cases",
+        "other_emergency_cases",
+        "previous_hour_arrivals",
+        "previous_3_hour_arrivals",
+        "previous_24_hour_arrivals",
+        "day_of_week",
+        "hour",
+        "is_weekend",
+        "is_synthetic"
+      ]
+    },
+    "synthetic_hospital_resource_availability.csv": {
+      "records": 216000,
+      "columns": [
+        "timestamp",
+        "hospital_id",
+        "operational_status",
+        "available_general_beds",
+        "available_icu_beds",
+        "available_emergency_beds",
+        "available_ventilators",
+        "total_ventilators",
+        "cardiologists_on_duty",
+        "neurologists_on_duty",
+        "orthopaedic_specialists_on_duty",
+        "trauma_specialists_on_duty",
+        "emergency_doctors_on_duty",
+        "nurses_on_duty",
+        "emergency_teams_available",
+        "resource_status",
+        "data_source",
+        "is_synthetic"
+      ]
+    }
+  },
+  "operating_status_counts": {
+    "Operational": 38,
+    "Temporarily Limited": 10,
+    "Completely Unavailable": 2
+  },
+  "specialty_hospital_counts": {
+    "offers_cardiology": 22,
+    "offers_neurology": 24,
+    "offers_trauma_care": 27,
+    "offers_orthopaedics": 23,
+    "offers_emergency_care": 50,
+    "offers_critical_care": 25
+  },
+  "validation_status": "PASS",
+  "data_paths": {
+    "synthetic_hospital_master.csv": "C:\\Users\\merwi\\OneDrive\\Desktop\\mediflow\\mediflow_output\\datasets\\synthetic_hospital_master.csv",
+    "synthetic_bed_occupancy.csv": "C:\\Users\\merwi\\OneDrive\\Desktop\\mediflow\\mediflow_output\\datasets\\synthetic_bed_occupancy.csv",
+    "synthetic_emergency_demand.csv": "C:\\Users\\merwi\\OneDrive\\Desktop\\mediflow\\mediflow_output\\datasets\\synthetic_emergency_demand.csv",
+    "synthetic_hospital_resource_availability.csv": "C:\\Users\\merwi\\OneDrive\\Desktop\\mediflow\\mediflow_output\\datasets\\synthetic_hospital_resource_availability.csv"
+  }
+}

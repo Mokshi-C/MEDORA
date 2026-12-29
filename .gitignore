@@ -1,43 +1,17 @@
-<<<<<<< HEAD
-# Environment and secrets
-.env
-.env.*
-!.env.example
-
 # Python
-venv/
-.venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.venv/
+venv/
 
-# Node
+# Frontend
 node_modules/
 dist/
+.vite/
+*.tsbuildinfo
 
-# IDE
-.vscode/
-.idea/
-
-# Logs and temporary files
-*.log
-tmp/
-temp/
-
-# Local reports
-backend/scripts/reports/
-
-# OS
-.DS_Store
-Thumbs.db
-=======
-frontend/node_modules/
-frontend/dist/
-frontend/tsconfig.tsbuildinfo
-__pycache__/
-*.pyc
+# Environment
 .env
-.env.local
-venv/
-.venv/
->>>>>>> main
+.env.*
+!.env.example
