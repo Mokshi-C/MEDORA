@@ -1,43 +1,58 @@
-<<<<<<< HEAD
-# Environment and secrets
+# Environment files
 .env
 .env.*
 !.env.example
+!.env.template
+
+# Secrets and credentials
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+token.json
+service-account.json
+secrets/
+credentials/
 
 # Python
-venv/
-.venv/
 __pycache__/
 *.py[cod]
-.pytest_cache/
+*.pyd
+.venv/
+venv/
+env/
 
 # Node
 node_modules/
-dist/
+frontend/dist/
+frontend/.vite/
+
+# Logs
+*.log
+logs/
+
+# Databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Generated ML artifacts
+mediflow_output/
+mediflow_trained_models/
 
 # IDE
 .vscode/
 .idea/
 
-# Logs and temporary files
-*.log
-tmp/
-temp/
-
-# Local reports
-backend/scripts/reports/
-
 # OS
 .DS_Store
 Thumbs.db
-=======
-frontend/node_modules/
-frontend/dist/
 frontend/tsconfig.tsbuildinfo
+backend/laddu.txt
+frontend/.vite/
 __pycache__/
 *.pyc
-.env
-.env.local
-venv/
-.venv/
->>>>>>> main
+hospital_intelligence_output/
+phase8_output/
+phase8_validation/

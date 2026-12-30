@@ -9,44 +9,50 @@ import {
   Home,
   LayoutDashboard,
   LogIn,
+  LogOut,
   Menu,
   RefreshCw,
   Settings,
   ShieldCheck,
   Siren,
   Truck,
+  Users,
   X,
 } from 'lucide-react';
+import { canAccessRoute, type MedoraRole } from '../lib/auth';
 import { useData } from '../context/DataContext';
 import { GlassPanel } from './GlassEffects';
 
-const NAV_ITEMS = [
+const NAV_ITEMS: Array<{ to: string; label: string; icon: React.FC<{ className?: string }>; roles?: MedoraRole[] }> = [
   { to: '/command-centre', label: 'Command Centre', icon: LayoutDashboard },
-  { to: '/hospitals', label: 'Hospital Network', icon: Building2 },
-  { to: '/ambulances', label: 'Live Map & Routes', icon: Truck },
-  { to: '/allocation', label: 'Patient Allocation', icon: Siren },
-  { to: '/analytics', label: 'Resource Analytics', icon: BarChart3 },
-  { to: '/agents', label: 'Agent Activity', icon: Bot },
-  { to: '/replanning', label: 'Dynamic Replanning', icon: RefreshCw },
-  { to: '/reports', label: 'Reports & Export', icon: FileText },
-  { to: '/settings', label: 'Settings', icon: Settings },
+  { to: '/hospitals', label: 'Hospitals', icon: Building2 },
+  { to: '/ambulances', label: 'Map & Distances', icon: Truck },
+  { to: '/allocation', label: 'Patient Intake', icon: Siren, roles: ['ADMIN', 'DISPATCH_OPERATOR', 'HOSPITAL_ADMIN'] },
+  { to: '/analytics', label: 'Bed Forecasts', icon: BarChart3 },
+  { to: '/agents', label: 'System Activity', icon: Bot, roles: ['ADMIN', 'DISPATCH_OPERATOR', 'HOSPITAL_ADMIN'] },
+  { to: '/replanning', label: 'Find Another Hospital', icon: RefreshCw, roles: ['ADMIN', 'HOSPITAL_ADMIN'] },
+  { to: '/reports', label: 'Reports', icon: FileText, roles: ['ADMIN', 'DISPATCH_OPERATOR', 'HOSPITAL_ADMIN'] },
+  { to: '/admin/users', label: 'User Management', icon: Users, roles: ['ADMIN'] },
+  { to: '/settings', label: 'Settings', icon: Settings, roles: ['ADMIN'] },
 ];
 
 const DOCK_ITEMS = [
   { to: '/', label: 'Home', icon: Home },
-  { to: '/command-centre', label: 'Command', icon: LayoutDashboard },
+  { to: '/command-centre', label: 'Home Desk', icon: LayoutDashboard },
   { to: '/hospitals', label: 'Hospitals', icon: Building2 },
   { to: '/ambulances', label: 'Map', icon: Truck },
-  { to: '/allocation', label: 'Dispatch', icon: Siren },
-  { to: '/analytics', label: 'Analytics', icon: BarChart3 },
-  { to: '/agents', label: 'Agents', icon: Bot },
+  { to: '/allocation', label: 'Intake', icon: Siren },
+  { to: '/analytics', label: 'Forecasts', icon: BarChart3 },
+  { to: '/agents', label: 'Activity', icon: Bot },
 ];
 
 export const SpatialShell: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { backendHealth, activeRequests, loading, refreshAll, sessionUser, report } = useData();
+  const { backendHealth, activeRequests, loading, refreshAll, sessionUser, authSession, authNotice, clearAuthNotice, logout, report, isAdminView, setViewMode } = useData();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
+  const activeRole = authSession?.user.role ?? null;
+  const visibleNavItems = activeRole ? NAV_ITEMS.filter((item) => canAccessRoute(activeRole, item.roles)) : NAV_ITEMS;
 
   const isLanding = location.pathname === '/';
   const isAuthPage = location.pathname === '/login' || location.pathname === '/register';
@@ -57,7 +63,7 @@ export const SpatialShell: React.FC<{ children: ReactNode }> = ({ children }) =>
   }
 
   return (
-    <div className="relative z-10 min-h-screen flex flex-col gap-4 p-3 sm:p-4 lg:p-6 pb-28 max-w-[1680px] mx-auto">
+    <div className="relative z-10 min-h-screen flex flex-col gap-4 p-3 sm:p-4 lg:p-6 pb-36 sm:pb-32 max-w-[1680px] mx-auto">
       {/* Collapsible glass sidebar drawer — opens when Menu bar button is clicked */}
       {drawerOpen && (
         <div className="fixed inset-0 z-50 flex">
@@ -82,7 +88,7 @@ export const SpatialShell: React.FC<{ children: ReactNode }> = ({ children }) =>
                 <div className="leading-tight">
                   <div className="font-bold text-[#241931] text-base">MEDORA</div>
                   <div className="text-[10px] font-semibold uppercase tracking-widest text-[#7a688d]">
-                    Emergency OS
+                    Hospital Coordination
                   </div>
                 </div>
               </NavLink>
@@ -105,7 +111,7 @@ export const SpatialShell: React.FC<{ children: ReactNode }> = ({ children }) =>
                 <Home className="w-4 h-4 shrink-0" />
                 <span>Landing Page</span>
               </NavLink>
-              {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
+              {visibleNavItems.map(({ to, label, icon: Icon }) => (
                 <NavLink
                   key={to}
                   to={to}
@@ -127,10 +133,10 @@ export const SpatialShell: React.FC<{ children: ReactNode }> = ({ children }) =>
             <div className="mt-4 pt-4 border-t border-purple-900/8 px-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 mb-1">
                 <ShieldCheck className="w-4 h-4" />
-                Human Approval Lock
+                Approval Required
               </div>
               <p className="text-[11px] leading-relaxed text-[#7a688d]">
-                Synthetic Phase 3–8 demo data. Zero autonomous dispatch or bed reservation.
+                Demo data only. Staff must approve every hospital assignment.
               </p>
             </div>
           </GlassPanel>
@@ -154,12 +160,14 @@ export const SpatialShell: React.FC<{ children: ReactNode }> = ({ children }) =>
             </button>
             <div>
               <div className="text-xs font-semibold uppercase tracking-widest text-[#7c5cd6]">
-                {backendHealth?.liveBackendConnected ? 'FastAPI Live Mode' : 'Contract Snapshot Mode'}
+                {isAdminView
+                  ? backendHealth?.liveBackendConnected ? 'Admin View · Live Service' : 'Admin View · Offline Snapshot'
+                  : 'MEDORA Hospital Desk'}
               </div>
               <div className="text-xs text-[#6d5b80]">
                 {report
-                  ? `${report.summary.total_hospitals} hospitals · Snapshot ${report.as_of_timestamp_utc.slice(0, 16).replace('T', ' ')} UTC`
-                  : 'Loading verified AI Engine snapshot…'}
+                  ? `${report.summary.total_hospitals} hospitals · Updated ${report.as_of_timestamp_utc.slice(0, 16).replace('T', ' ')} UTC`
+                  : 'Loading hospital information…'}
               </div>
             </div>
           </div>
@@ -168,8 +176,22 @@ export const SpatialShell: React.FC<{ children: ReactNode }> = ({ children }) =>
             {activeRequests > 0 && (
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-500/12 text-purple-700 text-xs font-semibold">
                 <span className="w-1.5 h-1.5 rounded-full bg-pink-500 animate-ping" />
-                {activeRequests} concurrent
+                {activeRequests} in progress
               </span>
+            )}
+            {(!activeRole || activeRole === 'ADMIN') && (
+              <button
+                type="button"
+                onClick={() => setViewMode(isAdminView ? 'staff' : 'admin')}
+                className={`px-3 py-1 rounded-full text-xs font-semibold border transition cursor-pointer ${
+                  isAdminView
+                    ? 'bg-[#a78bfa] text-white border-[#a78bfa]'
+                    : 'bg-white/70 text-[#564666] border-white/90 hover:bg-white'
+                }`}
+                title={isAdminView ? 'Switch to simplified Hospital Staff View' : 'Show technical details for admins'}
+              >
+                {isAdminView ? 'Admin View' : 'Staff View'}
+              </button>
             )}
             <span
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium ${
@@ -177,34 +199,82 @@ export const SpatialShell: React.FC<{ children: ReactNode }> = ({ children }) =>
                   ? 'bg-emerald-500/12 text-emerald-700'
                   : 'bg-amber-500/12 text-amber-800'
               }`}
-              title={backendHealth?.detail}
+              title={isAdminView ? backendHealth?.detail : backendHealth?.liveBackendConnected ? 'System Status: Connected' : 'System Status: Unable to Load Information'}
             >
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
                   backendHealth?.liveBackendConnected ? 'bg-emerald-500' : 'bg-amber-500'
                 }`}
               />
-              {backendHealth?.liveBackendConnected ? 'Backend Connected' : 'Synthetic JSON Active'}
+              {backendHealth?.liveBackendConnected ? 'Connected' : 'Offline Data'}
             </span>
             <button
               type="button"
               onClick={() => void refreshAll()}
               disabled={loading}
               className="p-2 rounded-xl bg-white/65 hover:bg-white/90 text-slate-700 border border-white/80 transition cursor-pointer disabled:opacity-50"
-              title="Refresh data & backend health"
+              title="Refresh hospital information"
               aria-label="Refresh"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
-            <button
-              type="button"
-              onClick={() => navigate('/login')}
-              className="px-3.5 py-1.5 rounded-xl bg-white/70 hover:bg-white text-xs font-semibold text-slate-800 border border-white/80 cursor-pointer"
-            >
-              {sessionUser ? sessionUser.name : 'Sign In'}
-            </button>
+            {sessionUser ? (
+              <div className="inline-flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-white/70 text-xs font-semibold text-slate-800 border border-white/80">
+                  {sessionUser.avatarUrl && (
+                    <img
+                      src={sessionUser.avatarUrl}
+                      alt={sessionUser.name}
+                      referrerPolicy="no-referrer"
+                      className="w-5 h-5 rounded-full object-cover border border-white"
+                    />
+                  )}
+                  <span>
+                    {sessionUser.name}
+                    <span className="ml-1.5 text-[10px] font-medium text-[#7c5cd6]">
+                      ({sessionUser.role})
+                    </span>
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void logout().then(() => navigate('/login'));
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/70 hover:bg-rose-50 text-xs font-semibold text-rose-700 border border-white/80 cursor-pointer"
+                  title="Sign out"
+                  aria-label="Sign out"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Sign Out</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => navigate('/login')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white/70 hover:bg-white text-xs font-semibold text-slate-800 border border-white/80 cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Sign In
+              </button>
+            )}
           </div>
         </GlassPanel>
+
+        {authNotice && (
+          <div className="rounded-2xl bg-amber-500/12 border border-amber-400/35 px-4 py-2.5 flex items-center justify-between gap-3 text-xs font-medium text-amber-900">
+            <span>{authNotice}</span>
+            <button
+              type="button"
+              onClick={clearAuthNotice}
+              className="text-amber-900/70 hover:text-amber-950 font-bold cursor-pointer"
+              aria-label="Dismiss notice"
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         <main className="flex-1 min-w-0">{children}</main>
       </div>

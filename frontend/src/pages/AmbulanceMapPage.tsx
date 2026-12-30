@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { CircleMarker, MapContainer, Polyline, Popup, TileLayer, useMapEvents } from 'react-leaflet';
 import { Info, MapPin } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { friendlyStatus } from '../lib/labels';
 import { evaluateLocalCandidates } from '../lib/haversine';
 import { GlassPanel } from '../components/GlassEffects';
 
@@ -15,7 +16,7 @@ const IncidentPicker: React.FC<{ onPick: (lat: number, lon: number) => void }> =
 };
 
 export const AmbulanceMapPage: React.FC = () => {
-  const { report } = useData();
+  const { report, isAdminView } = useData();
   const [incident, setIncident] = useState<{ lat: number; lon: number }>({
     lat: 13.0827,
     lon: 80.2707,
@@ -48,18 +49,22 @@ export const AmbulanceMapPage: React.FC = () => {
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">Live Map & Route Preview</h1>
+          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">Map &amp; Distances</h1>
           <p className="text-sm text-slate-600 mt-1">
-            All {hospitals.length} actual Phase 3 hospital coordinates via OpenStreetMap. Click anywhere on the map to preview straight-line Haversine distances.
+            All {hospitals.length} hospital locations. Click the map to check the nearest matching hospitals.
           </p>
         </div>
       </div>
 
-      {/* Honest telemetry notice (zero fabricated live ambulances) */}
+      {/* Honest telemetry notice */}
       <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-3 flex items-start gap-2.5 text-xs text-slate-700">
         <Info className="w-4 h-4 text-pink-500 shrink-0 mt-0.5" />
         <span>
-          <strong>No live ambulance GPS telemetry connected.</strong> Live vehicle markers require Member 2&apos;s WebSocket feed (<code>VITE_WS_URL</code>). Hospital markers use actual synthetic Phase 3 coordinates; dashed lines show <strong>straight-line Haversine distance</strong>, not road-network ambulance travel time.
+          {isAdminView ? (
+            <><strong>No live ambulance GPS telemetry connected.</strong> Live vehicle markers require Member 2&apos;s WebSocket feed (<code>VITE_WS_URL</code>). Hospital markers use synthetic Phase 3 coordinates; dashed lines show <strong>straight-line Haversine distance</strong>.</>
+          ) : (
+            <><strong>Distance Preview Only:</strong> Live ambulance tracking is not connected. Dashed lines show straight-line distance, not driving time.</>
+          )}
         </span>
       </GlassPanel>
 
@@ -93,19 +98,19 @@ export const AmbulanceMapPage: React.FC = () => {
                       <div className="font-bold text-slate-900">
                         {h.profile.hospital_id} · {h.profile.hospital_name}
                       </div>
-                      <div className="text-slate-600">{st}</div>
+                      <div className="text-slate-600">{friendlyStatus(st)}</div>
                       <div className="pt-1 border-t border-purple-100">
-                        Patients Occupied: <strong>
+                        Current Patients: <strong>
                           {h.observed_dispatchable_resources.current_occupied_general_beds +
                             h.observed_dispatchable_resources.current_occupied_icu_beds +
                             h.observed_dispatchable_resources.current_emergency_ward_occupancy}
                         </strong>
                         <br />
-                        Avail ICU: <strong>{h.observed_dispatchable_resources.available_icu_beds}</strong> · Gen:{' '}
+                        Open ICU: <strong>{h.observed_dispatchable_resources.available_icu_beds}</strong> · General:{' '}
                         <strong>{h.observed_dispatchable_resources.available_general_beds}</strong> · Vent:{' '}
                         <strong>{h.observed_dispatchable_resources.available_ventilators}</strong>
                       </div>
-                      <div className="text-[10px] text-slate-500">Synthetic Phase 3 snapshot</div>
+                      <div className="text-[10px] text-slate-500">Demo hospital data</div>
                     </div>
                   </Popup>
                 </CircleMarker>
@@ -147,10 +152,10 @@ export const AmbulanceMapPage: React.FC = () => {
         <GlassPanel variant="strong" reflect={false} className="xl:col-span-3 rounded-3xl p-5 flex flex-col gap-3">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
             <MapPin className="w-4 h-4 text-pink-500" />
-            Nearest Compatible Preview
+            Nearest Matching Hospitals
           </div>
           <div className="text-[11px] text-slate-500">
-            Incident: {incident.lat.toFixed(4)}, {incident.lon.toFixed(4)}
+            Selected spot: {incident.lat.toFixed(4)}, {incident.lon.toFixed(4)}
           </div>
           <div className="space-y-2.5 flex-1">
             {topRoutes.map((m, idx) => (
@@ -164,14 +169,14 @@ export const AmbulanceMapPage: React.FC = () => {
                   </span>
                 </div>
                 <div className="text-xs text-slate-700 truncate">{m.record.profile.hospital_name}</div>
-                <div className="text-xs font-semibold text-purple-700">{m.distanceKm} km (straight-line)</div>
+                <div className="text-xs font-semibold text-purple-700">{m.distanceKm} km away</div>
               </div>
             ))}
           </div>
           <div className="text-[11px] text-slate-500 pt-2 border-t border-slate-900/8">
-            <div className="flex items-center gap-2"><span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Operational</div>
-            <div className="flex items-center gap-2 mt-1"><span className="w-2.5 h-2.5 rounded-full bg-amber-500" /> Temporarily Limited (50%)</div>
-            <div className="flex items-center gap-2 mt-1"><span className="w-2.5 h-2.5 rounded-full bg-red-500" /> Completely Unavailable</div>
+            <div className="flex items-center gap-2"><span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Open</div>
+            <div className="flex items-center gap-2 mt-1"><span className="w-2.5 h-2.5 rounded-full bg-amber-500" /> Limited Capacity</div>
+            <div className="flex items-center gap-2 mt-1"><span className="w-2.5 h-2.5 rounded-full bg-red-500" /> Closed</div>
           </div>
         </GlassPanel>
       </div>

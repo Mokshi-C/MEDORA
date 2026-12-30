@@ -12,7 +12,47 @@ import {
   ShieldPlus,
   User,
 } from 'lucide-react';
+import { isGoogleClientConfigured, resolveGoogleClientId } from '../lib/auth';
 import { useData } from '../context/DataContext';
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize: (cfg: {
+            client_id: string;
+            callback: (resp: { credential?: string }) => void;
+            auto_select?: boolean;
+          }) => void;
+          renderButton: (el: HTMLElement, opts: Record<string, unknown>) => void;
+          prompt: (cb?: (n: { isNotDisplayed?: () => boolean; isSkippedMoment?: () => boolean }) => void) => void;
+        };
+      };
+    };
+  }
+}
+
+const GoogleLogo: React.FC = () => (
+  <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
+    <path
+      fill="#EA4335"
+      d="M12 10.2v3.9h5.5c-.2 1.3-1.6 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.6-2.5C16.8 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"
+    />
+    <path
+      fill="#34A853"
+      d="M3.6 7.4l3.2 2.3C7.7 7.6 9.7 6 12 6c1.9 0 3.1.8 3.9 1.5l2.6-2.5C16.8 3.4 14.6 2.5 12 2.5 8.3 2.5 5.1 4.6 3.6 7.4z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M12 21.5c2.6 0 4.8-.9 6.4-2.3l-3-2.5c-.8.6-1.9 1-3.4 1-2.6 0-4.8-1.7-5.6-4.1l-3.2 2.5c1.5 3.1 4.8 5.4 8.8 5.4z"
+    />
+    <path
+      fill="#4285F4"
+      d="M21.1 12.2c0-.6-.1-1.1-.2-1.6H12v3.9h5.5c-.2 1.2-.9 2.2-2.1 2.9l3 2.5c1.8-1.6 2.7-4.1 2.7-7.7z"
+    />
+  </svg>
+);
 
 const MedoraHeartLogo: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
   <svg viewBox="0 0 48 44" fill="none" className={className} aria-hidden="true">
@@ -127,7 +167,7 @@ const AuthTopBar: React.FC = () => (
 );
 
 export const LoginPage: React.FC = () => {
-  const { setSessionUser } = useData();
+  const { signIn, signInWithGoogle, authConfig, authNotice, clearAuthNotice } = useData();
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -136,10 +176,93 @@ export const LoginPage: React.FC = () => {
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const googleBtnHostRef = useRef<HTMLDivElement | null>(null);
+  const [gisButtonReady, setGisButtonReady] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const googleClientId = resolveGoogleClientId(authConfig?.google_client_id);
+  const googleReady = isGoogleClientConfigured(authConfig?.google_client_id);
+  const localAuthReady = authConfig?.local_auth_configured !== false;
+
+  useEffect(() => {
+    if (!googleReady || !googleClientId) return;
+    let cancelled = false;
+    const initGis = () => {
+      if (cancelled || !window.google?.accounts?.id) return false;
+      window.google.accounts.id.initialize({
+        client_id: googleClientId,
+        callback: (resp: { credential?: string }) => {
+          if (!resp.credential) {
+            setError('Google sign-in did not return a credential. Please try again.');
+            return;
+          }
+          setError('');
+          setInfo('');
+          clearAuthNotice();
+          setGoogleLoading(true);
+          void signInWithGoogle(resp.credential, rememberMe)
+            .then(() => {
+              navigate('/command-centre', { replace: true });
+            })
+            .catch((err) => {
+              setError(err instanceof Error ? err.message : 'Google sign-in failed. Please try again.');
+            })
+            .finally(() => setGoogleLoading(false));
+        },
+      });
+      if (googleBtnHostRef.current) {
+        googleBtnHostRef.current.innerHTML = '';
+        window.google.accounts.id.renderButton(googleBtnHostRef.current, {
+          theme: 'outline',
+          size: 'large',
+          shape: 'pill',
+          text: 'continue_with',
+          width: Math.min(360, googleBtnHostRef.current.offsetWidth || 340),
+        });
+        setGisButtonReady(true);
+      }
+      return true;
+    };
+    if (!initGis()) {
+      const timer = window.setInterval(() => {
+        if (initGis()) window.clearInterval(timer);
+      }, 300);
+      return () => {
+        cancelled = true;
+        window.clearInterval(timer);
+      };
+    }
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [googleReady, googleClientId]);
+
+  const handleGoogleFallbackClick = () => {
+    setError('');
+    setInfo('');
+    clearAuthNotice();
+    if (!googleReady) {
+      setError('Google Sign-In is not configured yet. Add VITE_GOOGLE_CLIENT_ID and backend GOOGLE_CLIENT_ID.');
+      return;
+    }
+    if (!window.google?.accounts?.id) {
+      setError('Google Sign-In library is still loading. Please try again in a moment.');
+      return;
+    }
+    setGoogleLoading(true);
+    window.google.accounts.id.prompt((notification) => {
+      if (notification.isNotDisplayed?.() || notification.isSkippedMoment?.()) {
+        setGoogleLoading(false);
+        setError('Google sign-in prompt was closed or blocked by your browser.');
+      }
+    });
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setInfo('');
+    clearAuthNotice();
     const cleanedEmail = email.trim();
     if (!cleanedEmail || !cleanedEmail.includes('@')) {
       setError('Please enter a valid email address.');
@@ -149,17 +272,17 @@ export const LoginPage: React.FC = () => {
       setError('Please enter your password.');
       return;
     }
+    if (!localAuthReady) {
+      setError('Sign-in service is not configured yet. Please contact your administrator.');
+      return;
+    }
     setError('');
     setSubmitting(true);
     try {
-      setSessionUser({
-        name: cleanedEmail.split('@')[0].replace(/[._-]/g, ' '),
-        role: rememberMe
-          ? 'EMS Supervisor (Remembered Session)'
-          : 'EMS Supervisor (Session Active)',
-        email: cleanedEmail,
-      });
-      navigate('/command-centre');
+      await signIn(cleanedEmail, password, rememberMe);
+      navigate('/command-centre', { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sign in. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -168,7 +291,7 @@ export const LoginPage: React.FC = () => {
   const handleForgotPassword = () => {
     setError('');
     setInfo(
-      'Password reset is handled by the backend authentication service (Member 2 FastAPI). Please contact your hospital administrator.'
+      'Password resets are managed by your hospital administrator. Please contact your support team.'
     );
   };
 
@@ -241,9 +364,19 @@ export const LoginPage: React.FC = () => {
                   <ShieldPlus className="w-4 h-4" />
                 </div>
                 <span>
-                  Secure healthcare access. Your emergency coordination workspace is protected.
+                  {localAuthReady || googleReady
+                    ? 'Verified sign-in enabled. Your permissions are enforced by the server.'
+                    : authConfig?.auth_required
+                      ? 'Server sign-in is required. Configure sign-in settings to continue.'
+                      : 'Local preview mode. Configure server authentication before production use.'}
                 </span>
               </div>
+
+              {authNotice && !error && (
+                <div className="mt-4 rounded-xl bg-amber-500/12 border border-amber-400/35 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+                  {authNotice}
+                </div>
+              )}
 
               <form onSubmit={handleSubmit} className="mt-6 space-y-4">
                 {/* Email Field */}
@@ -334,13 +467,38 @@ export const LoginPage: React.FC = () => {
                   whileHover={{ y: -1.5 }}
                   whileTap={{ scale: 0.99 }}
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || googleLoading}
                   className="w-full rounded-full py-3.5 text-sm font-bold text-white bg-gradient-to-r from-[#a78bfa] to-[#9b6df5] hover:from-[#9a7af7] hover:to-[#8c5cf0] shadow-[0_14px_30px_-10px_rgba(139,92,246,0.62)] cursor-pointer transition disabled:opacity-60 inline-flex items-center justify-center gap-2"
                 >
                   {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
                   Enter Command Centre
                 </motion.button>
               </form>
+
+              {/* Divider + Continue with Google (official GIS) */}
+              <div className="mt-4 flex items-center gap-3 text-[11px] font-semibold uppercase tracking-wider text-[#8c7ba3]">
+                <span className="h-px flex-1 bg-[#e5dcf5]" />
+                <span>or</span>
+                <span className="h-px flex-1 bg-[#e5dcf5]" />
+              </div>
+
+              <div className="mt-3.5">
+                <div
+                  ref={googleBtnHostRef}
+                  className={gisButtonReady && !googleLoading ? 'flex justify-center' : 'hidden'}
+                />
+                {(!gisButtonReady || googleLoading) && (
+                  <button
+                    type="button"
+                    disabled={googleLoading || submitting}
+                    onClick={handleGoogleFallbackClick}
+                    className="w-full rounded-full py-3 px-4 text-sm font-semibold text-[#2e1e48] bg-white/95 hover:bg-white border border-[#e3d9f5] shadow-[0_6px_18px_-10px_rgba(108,62,158,0.22)] cursor-pointer transition disabled:opacity-60 inline-flex items-center justify-center gap-2.5"
+                  >
+                    {googleLoading ? <Loader2 className="w-4 h-4 animate-spin text-[#7c3aed]" /> : <GoogleLogo />}
+                    {googleLoading ? 'Signing in with Google…' : 'Continue with Google'}
+                  </button>
+                )}
+              </div>
 
               <p className="mt-6 text-center text-xs sm:text-sm text-[#5c4b73]">
                 Need an account?{' '}
@@ -360,24 +518,51 @@ export const LoginPage: React.FC = () => {
 };
 
 export const RegisterPage: React.FC = () => {
-  const { setSessionUser } = useData();
+  const { signUp } = useData();
   const navigate = useNavigate();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState('EMS Dispatch Supervisor');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !email.trim() || password.length < 6) {
-      setError('Provide name, valid email, and a password of at least 6 characters.');
+    const cleanedName = name.trim();
+    const cleanedEmail = email.trim();
+    if (cleanedName.length < 2) {
+      setError('Please enter your full name.');
+      return;
+    }
+    if (!cleanedEmail || !cleanedEmail.includes('@')) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters.');
+      return;
+    }
+    if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/\d/.test(password)) {
+      setError('Password must include uppercase, lowercase, and a number.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.');
       return;
     }
     setError('');
-    setSessionUser({ name: name.trim(), role, email: email.trim() });
-    navigate('/command-centre');
+    setSubmitting(true);
+    try {
+      await signUp(cleanedName, cleanedEmail, password, confirmPassword);
+      navigate('/command-centre', { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create your account right now.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -411,9 +596,10 @@ export const RegisterPage: React.FC = () => {
                 <User className="w-4 h-4 text-[#8c7ba3] absolute left-4 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
+                  autoComplete="name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Dr. Ananya Rao"
+                  placeholder="Enter your full name"
                   className="w-full rounded-full bg-white/92 border border-[#e9e1f6] pl-11 pr-4 py-3 text-sm text-[#24163b] focus:outline-none focus:ring-2 focus:ring-[#a78bfa]/65"
                 />
               </div>
@@ -424,24 +610,16 @@ export const RegisterPage: React.FC = () => {
                 <Mail className="w-4 h-4 text-[#8c7ba3] absolute left-4 top-1/2 -translate-y-1/2" />
                 <input
                   type="email"
+                  autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="clinician@hospital.org"
+                  placeholder="Enter your email"
                   className="w-full rounded-full bg-white/92 border border-[#e9e1f6] pl-11 pr-4 py-3 text-sm text-[#24163b] focus:outline-none focus:ring-2 focus:ring-[#a78bfa]/65"
                 />
               </div>
             </div>
-            <div>
-              <label className="block text-xs font-bold text-[#2e1e48] mb-1.5">Role</label>
-              <select
-                value={role}
-                onChange={(e) => setRole(e.target.value)}
-                className="w-full rounded-full bg-white/92 border border-[#e9e1f6] px-4 py-3 text-sm text-[#24163b] focus:outline-none focus:ring-2 focus:ring-[#a78bfa]/65"
-              >
-                <option>EMS Dispatch Supervisor</option>
-                <option>Attending Emergency Physician</option>
-                <option>Hospital Capacity Coordinator</option>
-              </select>
+            <div className="rounded-xl bg-[#efe7ff]/80 border border-[#e0d2ff] px-3.5 py-2.5 text-xs text-[#4b3178]">
+              New accounts start with read-only access. Your administrator assigns operational roles.
             </div>
             <div>
               <label className="block text-xs font-bold text-[#2e1e48] mb-1.5">Password</label>
@@ -449,9 +627,10 @@ export const RegisterPage: React.FC = () => {
                 <Lock className="w-4 h-4 text-[#8c7ba3] absolute left-4 top-1/2 -translate-y-1/2" />
                 <input
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Min 6 characters"
+                  placeholder="Min 8 chars, upper, lower & number"
                   className="w-full rounded-full bg-white/92 border border-[#e9e1f6] pl-11 pr-11 py-3 text-sm text-[#24163b] focus:outline-none focus:ring-2 focus:ring-[#a78bfa]/65"
                 />
                 <button
@@ -464,6 +643,28 @@ export const RegisterPage: React.FC = () => {
                 </button>
               </div>
             </div>
+            <div>
+              <label className="block text-xs font-bold text-[#2e1e48] mb-1.5">Confirm Password</label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-[#8c7ba3] absolute left-4 top-1/2 -translate-y-1/2" />
+                <input
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter your password"
+                  className="w-full rounded-full bg-white/92 border border-[#e9e1f6] pl-11 pr-11 py-3 text-sm text-[#24163b] focus:outline-none focus:ring-2 focus:ring-[#a78bfa]/65"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPassword((v) => !v)}
+                  aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 p-1 text-[#7d6c94] hover:text-[#5b21b6] cursor-pointer"
+                >
+                  {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
 
             {error && (
               <div className="rounded-xl bg-rose-500/10 border border-rose-400/30 px-3.5 py-2 text-xs font-medium text-rose-700">
@@ -473,9 +674,11 @@ export const RegisterPage: React.FC = () => {
 
             <button
               type="submit"
-              className="w-full rounded-full py-3.5 text-sm font-bold text-white bg-gradient-to-r from-[#a78bfa] to-[#9b6df5] hover:from-[#9a7af7] hover:to-[#8c5cf0] shadow-[0_14px_30px_-10px_rgba(139,92,246,0.62)] cursor-pointer transition"
+              disabled={submitting}
+              className="w-full rounded-full py-3.5 text-sm font-bold text-white bg-gradient-to-r from-[#a78bfa] to-[#9b6df5] hover:from-[#9a7af7] hover:to-[#8c5cf0] shadow-[0_14px_30px_-10px_rgba(139,92,246,0.62)] cursor-pointer transition disabled:opacity-60 inline-flex items-center justify-center gap-2"
             >
-              Register &amp; Continue
+              {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+              Create Account
             </button>
           </form>
 

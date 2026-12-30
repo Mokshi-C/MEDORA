@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, CheckCircle2, ShieldCheck, Siren, XCircle, Zap } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { friendlyStatus } from '../lib/labels';
 import type { BedType, SeverityLevel, SpecialtyKey } from '../types/mediflow';
 import { GlassPanel, MagneticButton } from '../components/GlassEffects';
 
@@ -38,8 +39,8 @@ export const PatientAllocationPage: React.FC = () => {
       setFeedback({
         ok: true,
         text: backendHealth?.liveBackendConnected
-          ? `Dispatched ${emergencyId} to live FastAPI AI Engine (Phase 4 Dispatch + Phase 5 Stages 1–4 + Phase 6 LangGraph).`
-          : `Queued ${emergencyId}, but FastAPI backend is offline — start ai_engine_api.main to run AI agents.`,
+          ? `Request ${emergencyId} submitted. Checking suitable hospitals now.`
+          : `Request ${emergencyId} saved locally. Unable to connect to the hospital service right now.`,
       });
       setEmergencyId(`EMG-${Math.floor(1000 + Math.random() * 9000)}`);
     } else {
@@ -51,14 +52,14 @@ export const PatientAllocationPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">Patient Allocation</h1>
+          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">Patient Intake</h1>
           <p className="text-sm text-slate-600 mt-1">
-            Clinician-confirmed intake with hard-constraint hospital matching. AI never diagnoses or sets clinical severity.
+            Register an emergency patient and find the best matching hospital. Staff must confirm urgency and approve every assignment.
           </p>
         </div>
         <MagneticButton variant="glass" onClick={() => enqueueBurst(5)}>
           <Zap className="w-4 h-4 text-pink-500" />
-          Stress Test +5 Concurrent
+          Add 5 Sample Cases
         </MagneticButton>
       </div>
 
@@ -91,7 +92,7 @@ export const PatientAllocationPage: React.FC = () => {
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Confirming Human Clinician ID (LLM/AI rejected)
+                Confirming Staff ID
               </label>
               <input
                 value={clinicianId}
@@ -201,14 +202,14 @@ export const PatientAllocationPage: React.FC = () => {
                     onClick={() => navigate('/agents')}
                     className="inline-flex items-center gap-1 font-bold underline cursor-pointer"
                   >
-                    View Live Agent Trace <ArrowRight className="w-3.5 h-3.5" />
+                    View System Activity <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
             )}
 
             <MagneticButton type="submit" variant="primary" className="w-full">
-              Evaluate Compatible Hospitals
+              Find Recommended Hospitals
             </MagneticButton>
           </form>
         </GlassPanel>
@@ -240,15 +241,15 @@ export const PatientAllocationPage: React.FC = () => {
                   <div className="text-xs text-slate-600 mt-1">
                     {q.recommendedHospitalId ? (
                       <>
-                        Proposed: <strong>{q.recommendedHospitalId}</strong> ({q.recommendedHospitalName}) ·{' '}
-                        {q.distanceKm} km straight-line · {q.compatibleCount} compatible
+                        Recommended: <strong>{q.recommendedHospitalId}</strong> ({q.recommendedHospitalName}) ·{' '}
+                        {q.distanceKm} km away · {q.compatibleCount} suitable
                       </>
                     ) : (
-                      <span>{q.status === 'EVALUATING' ? 'Screening 50 hospitals…' : 'No suitable hospital — escalate manually'}</span>
+                      <span>{q.status === 'EVALUATING' ? 'Checking 50 hospitals…' : 'No matching hospital found. Please review manually.'}</span>
                     )}
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
-                    Confirmed by {q.clinicianId} · Status: {q.status.replace(/_/g, ' ')}
+                    Confirmed by {q.clinicianId} · Status: {friendlyStatus(q.status)}
                   </div>
                 </div>
 

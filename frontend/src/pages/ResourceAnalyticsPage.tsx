@@ -13,11 +13,12 @@ import {
 } from 'recharts';
 import { AlertTriangle, CheckCircle2, Info, Loader2, SlidersHorizontal } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { friendlyError } from '../lib/labels';
 import { postPredictionSimulation, type WhatIfSimulationResponse } from '../lib/api';
 import { GlassPanel, TiltGlassCard } from '../components/GlassEffects';
 
 export const ResourceAnalyticsPage: React.FC = () => {
-  const { report, mlValidation, benchmarks, forecastTimestampUtc, backendHealth } = useData();
+  const { report, mlValidation, benchmarks, forecastTimestampUtc, backendHealth, isAdminView } = useData();
   const [hospitalSlice, setHospitalSlice] = useState<'FIRST_15' | 'ALL_50'>('FIRST_15');
   const [simHospitalId, setSimHospitalId] = useState('H023');
   const [simGenPct, setSimGenPct] = useState(30);
@@ -45,12 +46,16 @@ export const ResourceAnalyticsPage: React.FC = () => {
         sync_lags_and_rolling: true,
       });
       if (res.status !== 'OK') {
-        setSimError(res.message ?? 'Simulation failed.');
+        setSimError(isAdminView ? (res.message ?? 'Simulation failed.') : 'Forecast Unavailable right now. Please try again.');
       } else {
         setSimResult(res);
       }
     } catch (err) {
-      setSimError(err instanceof Error ? err.message : 'Simulation API unavailable.');
+      setSimError(
+        isAdminView
+          ? (err instanceof Error ? err.message : 'Simulation API unavailable.')
+          : friendlyError(err instanceof Error ? err.message : null, 'Forecast Not Available.')
+      );
     } finally {
       setSimRunning(false);
     }
@@ -92,22 +97,22 @@ export const ResourceAnalyticsPage: React.FC = () => {
   const targetMeta: Array<{
     key: 'general_beds' | 'icu_beds' | 'emergency_demand';
     label: string;
-    modelFile: string;
+    subtitle: string;
   }> = [
     {
       key: 'general_beds',
-      label: 'General Bed Occupancy (+3h)',
-      modelFile: 'general_beds_xgboost_pipeline.joblib',
+      label: 'Expected General Bed Usage',
+      subtitle: 'Estimated general beds in use in 3 hours',
     },
     {
       key: 'icu_beds',
-      label: 'ICU Bed Occupancy (+3h)',
-      modelFile: 'icu_beds_xgboost_pipeline.joblib',
+      label: 'Expected ICU Bed Usage',
+      subtitle: 'Estimated ICU beds in use in 3 hours',
     },
     {
       key: 'emergency_demand',
-      label: 'Emergency Demand Arrivals (next 3h)',
-      modelFile: 'emergency_demand_xgboost_pipeline.joblib',
+      label: 'Expected Emergency Demand',
+      subtitle: 'Estimated emergency arrivals over the next 3 hours',
     },
   ];
 
@@ -115,9 +120,13 @@ export const ResourceAnalyticsPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-[#241931]">ML Model & Resource Analytics</h1>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#241931]">
+            {isAdminView ? 'ML Model & Resource Analytics' : 'Bed Forecasts'}
+          </h1>
           <p className="text-sm text-[#564666] mt-1">
-            Real Phase 3 XGBoost forecasts (+3h), Phase 8 synthetic validation metrics (MAE / RMSE / R²), and pre-solver scaling benchmarks.
+            {isAdminView
+              ? 'XGBoost 3-hour forecasts, validation metrics (MAE / RMSE / R²), and pre-solver scaling benchmarks.'
+              : 'Compare currently open beds against expected demand for the next 3 hours.'}
           </p>
         </div>
 
@@ -146,27 +155,35 @@ export const ResourceAnalyticsPage: React.FC = () => {
       <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-3 flex items-start gap-3 border border-amber-400/35 bg-amber-500/5">
         <AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
         <p className="text-xs text-[#4a3a5c] leading-relaxed">
-          <strong>Synthetic Demonstration Metrics Only:</strong> All ML predictions are advisory forecasts (+3h horizon) generated from the trained XGBoost pipelines on synthetic hospital datasets. Predicted occupancy and demand are <strong>never</strong> treated as confirmed available capacity in dispatch or optimization decisions.
+          {isAdminView ? (
+            <><strong>Synthetic Demonstration Metrics Only:</strong> All ML predictions are advisory forecasts (+3h horizon) generated from the trained XGBoost pipelines on synthetic hospital datasets. Predicted occupancy and demand are <strong>never</strong> treated as confirmed available capacity in dispatch or optimization decisions.</>
+          ) : (
+            <><strong>Estimate Only:</strong> Expected bed usage and emergency demand help you plan ahead. Always confirm currently open beds before sending a patient.</>
+          )}
         </p>
       </GlassPanel>
 
-      {/* Interactive Live XGBoost What-If Tester */}
+      {/* Interactive Forecast Scenario Tester */}
       <GlassPanel variant="strong" reflect={false} className="rounded-3xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="inline-flex items-center gap-2 text-base font-bold text-[#241931]">
               <SlidersHorizontal className="w-4 h-4 text-[#a78bfa]" />
-              Live XGBoost What-If Tester (Real 35-Feature Inference)
+              {isAdminView ? 'Live XGBoost What-If Tester (Real 35-Feature Inference)' : 'Test Hospital Load Scenario'}
             </div>
             <p className="text-xs text-[#564666] mt-0.5">
-              Overrides a hospital&apos;s occupancy &amp; demand inputs in memory (never mutates datasets) and invokes all 3 saved <code>.joblib</code> models live.
+              {isAdminView ? (
+                <>Overrides a hospital&apos;s occupancy &amp; demand inputs in memory (never mutates datasets) and invokes all 3 saved <code>.joblib</code> models live.</>
+              ) : (
+                <>Adjust bed usage or incoming patients to see how expected demand changes. This does not edit hospital records.</>
+              )}
             </p>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {[
-              { label: 'Test A · Low (30/40/2)', gen: 30, icu: 40, er: 2 },
-              { label: 'Test C · Med (60/70/8)', gen: 60, icu: 70, er: 8 },
-              { label: 'Test B · High (90/95/18)', gen: 90, icu: 95, er: 18 },
+              { label: 'Low Load', gen: 30, icu: 40, er: 2 },
+              { label: 'Normal Load', gen: 60, icu: 70, er: 8 },
+              { label: 'High Load', gen: 90, icu: 95, er: 18 },
             ].map((preset) => (
               <button
                 key={preset.label}
@@ -202,15 +219,15 @@ export const ResourceAnalyticsPage: React.FC = () => {
             </select>
           </div>
           <div>
-            <label className="block font-semibold text-[#4a3a5c] mb-1">General Occ: <strong>{simGenPct}%</strong></label>
+            <label className="block font-semibold text-[#4a3a5c] mb-1">General Beds Used: <strong>{simGenPct}%</strong></label>
             <input type="range" min={0} max={100} value={simGenPct} onChange={(e) => setSimGenPct(Number(e.target.value))} className="w-full accent-[#a78bfa]" />
           </div>
           <div>
-            <label className="block font-semibold text-[#4a3a5c] mb-1">ICU Occ: <strong>{simIcuPct}%</strong></label>
+            <label className="block font-semibold text-[#4a3a5c] mb-1">ICU Beds Used: <strong>{simIcuPct}%</strong></label>
             <input type="range" min={0} max={100} value={simIcuPct} onChange={(e) => setSimIcuPct(Number(e.target.value))} className="w-full accent-[#a78bfa]" />
           </div>
           <div>
-            <label className="block font-semibold text-[#4a3a5c] mb-1">ER Arrivals/hr: <strong>{simErHr}</strong></label>
+            <label className="block font-semibold text-[#4a3a5c] mb-1">Arrivals per Hour: <strong>{simErHr}</strong></label>
             <input type="range" min={0} max={30} value={simErHr} onChange={(e) => setSimErHr(Number(e.target.value))} className="w-full accent-[#ec6ca8]" />
           </div>
           <button
@@ -220,7 +237,7 @@ export const ResourceAnalyticsPage: React.FC = () => {
             className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#a78bfa] text-white font-semibold hover:bg-[#9370f7] disabled:opacity-50 cursor-pointer"
           >
             {simRunning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-            Run Live What-If
+            Update Forecast
           </button>
         </div>
 
@@ -232,19 +249,19 @@ export const ResourceAnalyticsPage: React.FC = () => {
           <div className="grid sm:grid-cols-3 gap-3 text-xs">
             {[
               {
-                title: 'General Bed Occupied (+3h)',
+                title: 'Expected General Bed Usage',
                 base: simResult.baseline.predictions.general_beds_occupied_plus_3h,
                 scen: simResult.scenario.predictions.general_beds_occupied_plus_3h,
                 delta: simResult.deltas.general_beds_occupied_plus_3h,
               },
               {
-                title: 'ICU Bed Occupied (+3h)',
+                title: 'Expected ICU Bed Usage',
                 base: simResult.baseline.predictions.icu_beds_occupied_plus_3h,
                 scen: simResult.scenario.predictions.icu_beds_occupied_plus_3h,
                 delta: simResult.deltas.icu_beds_occupied_plus_3h,
               },
               {
-                title: 'ER Arrivals (Next 3h)',
+                title: 'Expected Emergency Demand',
                 base: simResult.baseline.predictions.emergency_arrivals_next_3h,
                 scen: simResult.scenario.predictions.emergency_arrivals_next_3h,
                 delta: simResult.deltas.emergency_arrivals_next_3h,
@@ -252,35 +269,35 @@ export const ResourceAnalyticsPage: React.FC = () => {
             ].map((m) => (
               <div key={m.title} className="rounded-2xl bg-white/75 border border-white/95 p-3.5">
                 <div className="text-[11px] font-bold text-[#6d5b80] uppercase">{m.title}</div>
-                <div className="text-xl font-extrabold text-[#241931] mt-1">{m.scen.toFixed(2)}</div>
+                <div className="text-xl font-extrabold text-[#241931] mt-1">{m.scen.toFixed(0)}</div>
                 <div className="text-[11px] text-[#564666] mt-0.5">
-                  Baseline: {m.base.toFixed(2)} · Δ{' '}
+                  Current estimate: {m.base.toFixed(0)} · Change{' '}
                   <strong className={m.delta >= 0 ? 'text-pink-700' : 'text-emerald-700'}>
-                    {m.delta >= 0 ? `+${m.delta.toFixed(2)}` : m.delta.toFixed(2)}
+                    {m.delta >= 0 ? `+${m.delta.toFixed(1)}` : m.delta.toFixed(1)}
                   </strong>
                 </div>
               </div>
             ))}
             <div className="sm:col-span-3 text-[11px] text-[#6d5b80]">
-              Hospital: <strong>{simResult.hospital_id}</strong> ({simResult.operational_capacity.general_beds} Gen / {simResult.operational_capacity.icu_beds} ICU operational) ·
-              Simulated at <code>{simResult.generated_at_utc}</code> · Advisory what-if only (<code>forecast_used_as_capacity=false</code>).
+              Hospital: <strong>{simResult.hospital_id}</strong> ({simResult.operational_capacity.general_beds} General / {simResult.operational_capacity.icu_beds} ICU total beds)
+              {isAdminView && <> · Simulated at <code>{simResult.generated_at_utc}</code> · Advisory only (<code>forecast_used_as_capacity=false</code>).</>}
             </div>
           </div>
         )}
       </GlassPanel>
 
-      {/* ML KPI Summary Cards */}
-      {mlValidation && (
+      {/* ML KPI Summary Cards — Admin View only */}
+      {isAdminView && mlValidation && (
         <div className="grid sm:grid-cols-3 gap-4">
-          {targetMeta.map(({ key, label, modelFile }) => {
+          {targetMeta.map(({ key, label, subtitle }) => {
             const t = mlValidation.targets[key];
             return (
               <TiltGlassCard key={key} maxTilt={5} className="rounded-3xl p-5">
                 <div className="text-xs font-bold uppercase tracking-wider text-pink-600">
                   {label}
                 </div>
-                <div className="text-[11px] font-mono text-[#7a688d] mt-1 truncate" title={modelFile}>
-                  {modelFile}
+                <div className="text-[11px] text-[#7a688d] mt-1">
+                  {subtitle}
                 </div>
                 <div className="text-3xl font-extrabold text-[#241931] mt-2">
                   R² {t.model_metrics.r2.toFixed(4)}
@@ -308,10 +325,10 @@ export const ResourceAnalyticsPage: React.FC = () => {
       <div className="grid xl:grid-cols-2 gap-5">
         <GlassPanel variant="strong" reflect={false} className="rounded-3xl p-5 sm:p-6">
           <h2 className="text-base font-bold text-[#241931] mb-1">
-            General Bed Prediction — Forecast Occupied (+3h) vs. Observed Avail
+            Expected General Bed Usage vs. Open Beds
           </h2>
           <p className="text-xs text-[#6d5b80] mb-4">
-            Showing {forecastData.length} hospitals · Forecast kept strictly separate from dispatchable beds
+            Showing {forecastData.length} hospitals · Always confirm open beds before transfer
           </p>
           <div className="h-72">
             <ResponsiveContainer width="100%" height="100%">
@@ -321,8 +338,8 @@ export const ResourceAnalyticsPage: React.FC = () => {
                 <YAxis tick={{ fontSize: 11 }} />
                 <Tooltip />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="predGenOcc" name="Pred. Gen Occ (+3h)" fill="#a78bfa" radius={[5, 5, 0, 0]} />
-                <Bar dataKey="obsGenAvail" name="Observed Gen Avail" fill="#ec6ca8" radius={[5, 5, 0, 0]} />
+                <Bar dataKey="predGenOcc" name="Expected Usage (3h)" fill="#a78bfa" radius={[5, 5, 0, 0]} />
+                <Bar dataKey="obsGenAvail" name="Open General Beds" fill="#ec6ca8" radius={[5, 5, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -330,10 +347,10 @@ export const ResourceAnalyticsPage: React.FC = () => {
 
         <GlassPanel variant="strong" reflect={false} className="rounded-3xl p-5 sm:p-6">
           <h2 className="text-base font-bold text-[#241931] mb-1">
-            ICU Bed Prediction — Forecast Occupied (+3h) vs. Observed Avail
+            Expected ICU Bed Usage vs. Open ICU Beds
           </h2>
           <p className="text-xs text-[#6d5b80] mb-4">
-            Showing {forecastData.length} hospitals · Advisory forecast only
+            Showing {forecastData.length} hospitals · Estimate for planning ahead
           </p>
           <div className="h-72">
             <ResponsiveContainer width="100%" height="100%">
@@ -343,21 +360,21 @@ export const ResourceAnalyticsPage: React.FC = () => {
                 <YAxis tick={{ fontSize: 11 }} />
                 <Tooltip />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="predICUOcc" name="Pred. ICU Occ (+3h)" fill="#a78bfa" radius={[5, 5, 0, 0]} />
-                <Bar dataKey="obsICUAvail" name="Observed ICU Avail" fill="#ec6ca8" radius={[5, 5, 0, 0]} />
+                <Bar dataKey="predICUOcc" name="Expected ICU Usage (3h)" fill="#a78bfa" radius={[5, 5, 0, 0]} />
+                <Bar dataKey="obsICUAvail" name="Open ICU Beds" fill="#ec6ca8" radius={[5, 5, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </GlassPanel>
       </div>
 
-      <div className="grid xl:grid-cols-2 gap-5">
+      <div className={isAdminView ? 'grid xl:grid-cols-2 gap-5' : 'grid gap-5'}>
         <GlassPanel variant="strong" reflect={false} className="rounded-3xl p-5 sm:p-6">
           <h2 className="text-base font-bold text-[#241931] mb-1">
-            Emergency Demand Prediction — Forecast Arrivals (Next 3h)
+            Expected Emergency Demand
           </h2>
           <p className="text-xs text-[#6d5b80] mb-4">
-            Hospital-wise 3-hour emergency arrival forecasts from emergency_demand_xgboost_pipeline.joblib
+            Estimated emergency arrivals per hospital over the next 3 hours
           </p>
           <div className="h-72">
             <ResponsiveContainer width="100%" height="100%">
@@ -367,33 +384,35 @@ export const ResourceAnalyticsPage: React.FC = () => {
                 <YAxis tick={{ fontSize: 11 }} />
                 <Tooltip />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="predArrivals" name="Pred. ER Arrivals (+3h)" fill="#ec6ca8" radius={[5, 5, 0, 0]} />
+                <Bar dataKey="predArrivals" name="Expected Arrivals (3h)" fill="#ec6ca8" radius={[5, 5, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </GlassPanel>
 
-        <GlassPanel variant="strong" reflect={false} className="rounded-3xl p-5 sm:p-6">
-          <h2 className="text-base font-bold text-[#241931] mb-1">XGBoost vs. Persistence Baseline RMSE</h2>
-          <p className="text-xs text-[#6d5b80] mb-4">35,850 synthetic test rows per target (lower is better)</p>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={mlChartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(167,139,250,0.18)" />
-                <XAxis dataKey="target" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="modelRMSE" name="XGBoost RMSE" fill="#a78bfa" radius={[6, 6, 0, 0]} />
-                <Bar dataKey="baseRMSE" name="Baseline RMSE" fill="#f9a8d4" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </GlassPanel>
+        {isAdminView && (
+          <GlassPanel variant="strong" reflect={false} className="rounded-3xl p-5 sm:p-6">
+            <h2 className="text-base font-bold text-[#241931] mb-1">XGBoost vs. Persistence Baseline RMSE</h2>
+            <p className="text-xs text-[#6d5b80] mb-4">35,850 synthetic test rows per target (lower is better)</p>
+            <div className="h-72">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={mlChartData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(167,139,250,0.18)" />
+                  <XAxis dataKey="target" tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <Legend wrapperStyle={{ fontSize: 12 }} />
+                  <Bar dataKey="modelRMSE" name="XGBoost RMSE" fill="#a78bfa" radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="baseRMSE" name="Baseline RMSE" fill="#f9a8d4" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </GlassPanel>
+        )}
       </div>
 
-      {/* Synthetic Validation Metrics Table */}
-      {mlValidation && (
+      {/* Synthetic Validation Metrics Table — Admin View only */}
+      {isAdminView && mlValidation && (
         <GlassPanel variant="strong" reflect={false} className="rounded-3xl p-5 sm:p-6 overflow-x-auto">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
@@ -461,27 +480,29 @@ export const ResourceAnalyticsPage: React.FC = () => {
         </GlassPanel>
       )}
 
-      <GlassPanel variant="strong" reflect={false} className="rounded-3xl p-5 sm:p-6">
-        <h2 className="text-base font-bold text-[#241931] mb-1">
-          Phase 8 Pre-Solver Scaling (1 → 50 Emergencies × 50 Hospitals)
-        </h2>
-        <p className="text-xs text-[#6d5b80] mb-4">
-          Measured locally using Python tracemalloc & perf_counter. (Real OR-Tools CP-SAT timings run in Google Colab/Linux.)
-        </p>
-        <div className="h-72">
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={scaleData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(167,139,250,0.18)" />
-              <XAxis dataKey="emergencies" label={{ value: 'Emergencies', position: 'insideBottom', offset: -4, fontSize: 11 }} />
-              <YAxis tick={{ fontSize: 11 }} label={{ value: 'ms', angle: -90, position: 'insideLeft', fontSize: 11 }} />
-              <Tooltip />
-              <Legend wrapperStyle={{ fontSize: 12 }} />
-              <Line type="monotone" dataKey="batchBuildMs" name="Batch Build (ms)" stroke="#ec6ca8" strokeWidth={2.5} dot={{ r: 4 }} />
-              <Line type="monotone" dataKey="constraintMs" name="Constraint Build (ms)" stroke="#a78bfa" strokeWidth={2.5} dot={{ r: 4 }} />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-      </GlassPanel>
+      {isAdminView && (
+        <GlassPanel variant="strong" reflect={false} className="rounded-3xl p-5 sm:p-6">
+          <h2 className="text-base font-bold text-[#241931] mb-1">
+            Phase 8 Pre-Solver Scaling (1 → 50 Emergencies × 50 Hospitals)
+          </h2>
+          <p className="text-xs text-[#6d5b80] mb-4">
+            Measured locally using Python tracemalloc &amp; perf_counter. (Real OR-Tools CP-SAT timings run in Google Colab/Linux.)
+          </p>
+          <div className="h-72">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={scaleData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(167,139,250,0.18)" />
+                <XAxis dataKey="emergencies" label={{ value: 'Emergencies', position: 'insideBottom', offset: -4, fontSize: 11 }} />
+                <YAxis tick={{ fontSize: 11 }} label={{ value: 'ms', angle: -90, position: 'insideLeft', fontSize: 11 }} />
+                <Tooltip />
+                <Legend wrapperStyle={{ fontSize: 12 }} />
+                <Line type="monotone" dataKey="batchBuildMs" name="Batch Build (ms)" stroke="#ec6ca8" strokeWidth={2.5} dot={{ r: 4 }} />
+                <Line type="monotone" dataKey="constraintMs" name="Constraint Build (ms)" stroke="#a78bfa" strokeWidth={2.5} dot={{ r: 4 }} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </GlassPanel>
+      )}
     </div>
   );
 };

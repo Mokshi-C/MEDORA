@@ -9,21 +9,46 @@ import React, {
   type ReactNode,
 } from 'react';
 import {
+  API_BASE_URL,
   checkBackendHealth,
+  getDashboardSummary,
+  listRegisteredEmergencies,
   loadHospitalIntelligence,
   loadMLValidation,
   loadPhase8Benchmark,
+  patchEmergencyStatus,
   postBatchOptimization,
   postHospitalIntelligence,
+  postRegisterEmergency,
   postSingleDispatch,
   postWorkflowApprove,
   postWorkflowStart,
   type APIEnvelope,
   type BackendHealthState,
+  type DashboardSummary,
+  type OrchestrateResponse,
   type PatientDispatchPayload,
   type RealDispatchRecommendation,
   type WorkflowStatusData,
 } from '../lib/api';
+import {
+  ROLE_LABELS,
+  backendLogout,
+  clearStoredSession,
+  fetchServerAuthConfig,
+  fetchVerifiedUser,
+  loadStoredSession,
+  onAuthFailure,
+  postGoogleCredential,
+  postLocalLogin,
+  postLocalRegister,
+  saveStoredSession,
+  supabaseSignOut,
+  type AuthServerConfig,
+  type AuthUserProfile,
+  type MedoraRole,
+  type StoredAuthSession,
+} from '../lib/auth';
 import type {
   BedType,
   HospitalIntelligenceReport,
@@ -98,6 +123,7 @@ interface DataContextValue {
   report: HospitalIntelligenceReport | null;
   mlValidation: MLValidationReport | null;
   benchmarks: Phase8BenchmarkReport | null;
+  dashboardSummary: DashboardSummary | null;
   backendHealth: BackendHealthState | null;
   loading: boolean;
   error: string | null;
@@ -113,6 +139,7 @@ interface DataContextValue {
     rec?: RealDispatchRecommendation;
     workflowId?: string;
   }>;
+  applyOrchestrationResult: (orch: OrchestrateResponse, payload: PatientDispatchPayload) => void;
   submitWorkflowApproval: (
     decision: 'APPROVED' | 'REJECTED' | 'PARTIALLY_APPROVED' | 'ESCALATED_EXTERNAL',
     reviewerId: string,
@@ -127,8 +154,19 @@ interface DataContextValue {
   clearCompletedQueue: () => void;
   motion: MotionPreferences;
   setMotion: React.Dispatch<React.SetStateAction<MotionPreferences>>;
-  sessionUser: { name: string; role: string; email: string } | null;
-  setSessionUser: (u: { name: string; role: string; email: string } | null) => void;
+  sessionUser: { name: string; role: string; email: string; avatarUrl?: string | null; medoraRole?: MedoraRole; hospitalCode?: string | null } | null;
+  authSession: StoredAuthSession | null;
+  authConfig: AuthServerConfig | null;
+  authReady: boolean;
+  authNotice: string | null;
+  clearAuthNotice: () => void;
+  signIn: (email: string, password: string, rememberMe: boolean) => Promise<AuthUserProfile>;
+  signInWithGoogle: (credential: string, rememberMe: boolean) => Promise<AuthUserProfile>;
+  signUp: (fullName: string, email: string, password: string, confirmPassword: string) => Promise<AuthUserProfile>;
+  logout: () => Promise<void>;
+  viewMode: 'staff' | 'admin';
+  setViewMode: (mode: 'staff' | 'admin') => void;
+  isAdminView: boolean;
 }
 
 const DataContext = createContext<DataContextValue | null>(null);
@@ -180,6 +218,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [report, setReport] = useState<HospitalIntelligenceReport | null>(null);
   const [mlValidation, setMlValidation] = useState<MLValidationReport | null>(null);
   const [benchmarks, setBenchmarks] = useState<Phase8BenchmarkReport | null>(null);
+  const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary | null>(null);
   const [backendHealth, setBackendHealth] = useState<BackendHealthState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -196,9 +235,167 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     error: null,
     source: 'NONE',
   });
-  const [sessionUser, setSessionUser] = useState<{ name: string; role: string; email: string } | null>(null);
+  const [authSession, setAuthSession] = useState<StoredAuthSession | null>(() => loadStoredSession());
+  const [authConfig, setAuthConfig] = useState<AuthServerConfig | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const clearAuthNotice = useCallback(() => setAuthNotice(null), []);
+
+  const sessionUser = useMemo(() => {
+    if (!authSession?.user) return null;
+    const u = authSession.user;
+    return {
+      name: u.full_name || (u.email ? u.email.split('@')[0] : 'Staff User'),
+      role: ROLE_LABELS[u.role] ?? u.role,
+      email: u.email || '',
+      avatarUrl: u.avatar_url ?? null,
+      medoraRole: u.role,
+      hospitalCode: u.hospital_code,
+    };
+  }, [authSession]);
+
+  const logout = useCallback(async () => {
+    const token = authSession?.accessToken ?? null;
+    clearStoredSession();
+    setAuthSession(null);
+    setAuthNotice(null);
+    await Promise.allSettled([backendLogout(API_BASE_URL), supabaseSignOut(token)]);
+  }, [authSession?.accessToken]);
+
+  const signInWithGoogle = useCallback(async (credential: string, rememberMe: boolean): Promise<AuthUserProfile> => {
+    const { accessToken, expiresAtMs, user } = await postGoogleCredential(API_BASE_URL, credential);
+    const stored: StoredAuthSession = {
+      accessToken,
+      refreshToken: null,
+      expiresAtMs,
+      user,
+      rememberMe,
+    };
+    saveStoredSession(stored);
+    setAuthSession(stored);
+    setAuthNotice(null);
+    return user;
+  }, []);
+
+  const signIn = useCallback(async (email: string, password: string, rememberMe: boolean): Promise<AuthUserProfile> => {
+    const { accessToken, expiresAtMs, user } = await postLocalLogin(API_BASE_URL, email, password);
+    const stored: StoredAuthSession = {
+      accessToken,
+      refreshToken: null,
+      expiresAtMs,
+      user,
+      rememberMe,
+    };
+    saveStoredSession(stored);
+    setAuthSession(stored);
+    setAuthNotice(null);
+    return user;
+  }, []);
+
+  const signUp = useCallback(async (fullName: string, email: string, password: string, confirmPassword: string): Promise<AuthUserProfile> => {
+    const { accessToken, expiresAtMs, user } = await postLocalRegister(API_BASE_URL, {
+      full_name: fullName,
+      email,
+      password,
+      confirm_password: confirmPassword,
+    });
+    const stored: StoredAuthSession = {
+      accessToken,
+      refreshToken: null,
+      expiresAtMs,
+      user,
+      rememberMe: false,
+    };
+    saveStoredSession(stored);
+    setAuthSession(stored);
+    setAuthNotice(null);
+    return user;
+  }, []);
+
+  // Verify stored token / HttpOnly cookie against backend on startup & discover server auth mode.
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const cfg = await fetchServerAuthConfig(API_BASE_URL);
+      if (!active) return;
+      setAuthConfig(cfg);
+      const existing = loadStoredSession();
+      if (existing) {
+        try {
+          const verified = await fetchVerifiedUser(API_BASE_URL, existing.accessToken);
+          if (!active) return;
+          const updated = { ...existing, user: verified };
+          saveStoredSession(updated);
+          setAuthSession(updated);
+        } catch {
+          if (!active) return;
+          clearStoredSession();
+          setAuthSession(null);
+          setAuthNotice('Your session expired. Please sign in again.');
+        }
+      }
+      if (active) setAuthReady(true);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Listen for 401/403 responses from api.ts.
+  useEffect(() => {
+    return onAuthFailure((status, message) => {
+      if (status === 401) {
+        clearStoredSession();
+        setAuthSession(null);
+        setAuthNotice(message);
+      } else if (status === 403) {
+        setAuthNotice(message);
+      }
+    });
+  }, []);
+
+  // Automatic session expiration timer.
+  useEffect(() => {
+    if (!authSession) return;
+    const msLeft = authSession.expiresAtMs - Date.now();
+    if (msLeft <= 0) {
+      clearStoredSession();
+      setAuthSession(null);
+      setAuthNotice('Your session expired. Please sign in again.');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      clearStoredSession();
+      setAuthSession(null);
+      setAuthNotice('Your session expired. Please sign in again.');
+    }, Math.min(msLeft, 2_147_000_000));
+    return () => window.clearTimeout(timer);
+  }, [authSession]);
+
+  const [viewMode, setViewModeState] = useState<'staff' | 'admin'>(() => {
+    try {
+      return window.localStorage.getItem('medora_view_mode') === 'admin' ? 'admin' : 'staff';
+    } catch {
+      return 'staff';
+    }
+  });
+  const setViewMode = useCallback((mode: 'staff' | 'admin') => {
+    setViewModeState(mode);
+    try {
+      window.localStorage.setItem('medora_view_mode', mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const isAdminView = viewMode === 'admin';
 
   const [motion, setMotion] = useState<MotionPreferences>(() => {
+    try {
+      const saved = window.localStorage.getItem('medora_motion_prefs');
+      if (saved) return JSON.parse(saved) as MotionPreferences;
+    } catch {
+      // ignore storage errors
+    }
     const prefersReduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -211,7 +408,12 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   useEffect(() => {
     document.documentElement.classList.toggle('reduce-motion-active', motion.reduceMotion);
-  }, [motion.reduceMotion]);
+    try {
+      window.localStorage.setItem('medora_motion_prefs', JSON.stringify(motion));
+    } catch {
+      // ignore storage errors
+    }
+  }, [motion]);
 
   const abortRef = useRef<AbortController | null>(null);
   const agentAbortRef = useRef<AbortController | null>(null);
@@ -234,14 +436,16 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const reportPromise = health.liveBackendConnected
         ? postHospitalIntelligence(undefined, false, ctrl.signal).then((env) => {
             if (env.status === 'OK' && env.data?.report) return env.data.report;
-            throw new Error(env.error?.message ?? 'Live hospital-intelligence endpoint failed.');
+            throw new Error(env.error?.message ?? 'Hospital information is temporarily unavailable.');
           })
         : loadHospitalIntelligence(ctrl.signal);
 
-      const [rRes, mRes, bRes] = await Promise.allSettled([
+      const [rRes, mRes, bRes, sRes, eRes] = await Promise.allSettled([
         reportPromise,
         loadMLValidation(ctrl.signal),
         loadPhase8Benchmark(ctrl.signal),
+        health.liveBackendConnected ? getDashboardSummary(ctrl.signal) : Promise.resolve(null),
+        health.liveBackendConnected ? listRegisteredEmergencies(50, ctrl.signal) : Promise.resolve(null),
       ]);
       if (ctrl.signal.aborted) return;
       if (rRes.status === 'fulfilled') {
@@ -252,10 +456,45 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           hospitalCount: rRes.value.hospitals.length,
         }));
       } else {
-        setError(`Hospital intelligence failed to load: ${rRes.reason}`);
+        setError('Unable to load hospital information right now. Please refresh.');
       }
       if (mRes.status === 'fulfilled') setMlValidation(mRes.value);
       if (bRes.status === 'fulfilled') setBenchmarks(bRes.value);
+      if (sRes.status === 'fulfilled' && sRes.value) setDashboardSummary(sRes.value);
+      if (eRes.status === 'fulfilled' && eRes.value && Array.isArray(eRes.value.items)) {
+        const mappedStatus = (raw: string): QueuedEmergency['status'] => {
+          const lower = raw.toLowerCase();
+          if (lower === 'approved' || lower === 'resolved') return 'APPROVED';
+          if (lower === 'rejected' || lower === 'cancelled') return 'REJECTED';
+          if (lower === 'failed') return 'FAILED';
+          if (lower === 'escalated_external') return 'ESCALATED';
+          if (lower === 'coordinating') return 'EVALUATING';
+          return 'AWAITING_HUMAN_APPROVAL';
+        };
+        setQueue(
+          eRes.value.items.map((item) => ({
+            id: `db-${item.emergency_id}`,
+            patientId: item.patient_id,
+            emergencyId: item.emergency_id,
+            severity: item.severity,
+            specialty: item.required_specialty,
+            bedType: item.required_bed_type,
+            requiresIcu: item.requires_icu,
+            requiresVentilator: item.requires_ventilator,
+            clinicianId: item.clinician_id,
+            latitude: item.latitude,
+            longitude: item.longitude,
+            submittedAtUtc: item.registered_at_utc,
+            status: mappedStatus(item.status),
+            recommendedHospitalId: null,
+            recommendedHospitalName: null,
+            distanceKm: null,
+            compatibleCount: 0,
+            workflowId: item.latest_workflow_id ?? undefined,
+            source: 'FASTAPI_LIVE',
+          }))
+        );
+      }
     } finally {
       if (!ctrl.signal.aborted) {
         setLoading(false);
@@ -265,9 +504,19 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, []);
 
   useEffect(() => {
+    if (!authReady) return;
+    if (authConfig?.auth_required && !authSession) {
+      // Clear protected data cleanly when logged out under strict auth (avoids 401 spam & stale data).
+      setReport(null);
+      setDashboardSummary(null);
+      setQueue([]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     void refreshAll();
     return () => abortRef.current?.abort();
-  }, [refreshAll]);
+  }, [authReady, authConfig?.auth_required, authSession?.accessToken, refreshAll]);
 
   const runLiveModelInference = useCallback(async (customAsOfUtc?: string) => {
     const targetAsOf = customAsOfUtc ?? forecastTimestampUtc;
@@ -280,7 +529,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const env = await postHospitalIntelligence(targetAsOf, true);
       if (seq !== liveInfSeqRef.current) return;
       if (env.status !== 'OK' || !env.data?.report) {
-        throw new Error(env.error?.message ?? 'Live XGBoost inference returned an error.');
+        throw new Error(env.error?.message ?? 'Forecast Unavailable.');
       }
       const durationMs = Math.round(performance.now() - t0);
       setReport(env.data.report);
@@ -298,7 +547,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setLiveInference((prev) => ({
         ...prev,
         running: false,
-        error: err instanceof Error ? err.message : 'Live inference failed.',
+        error: err instanceof Error ? err.message : 'Forecast Unavailable.',
       }));
     } finally {
       setActiveRequests((n) => Math.max(0, n - 1));
@@ -493,8 +742,8 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
         const msg =
           err instanceof Error
-            ? `Backend call failed: ${err.message}. Ensure ai_engine_api.main is running on 127.0.0.1:8000.`
-            : 'Backend API unavailable.';
+            ? 'Unable to connect to the hospital service. Please try again.'
+            : 'Unable to connect.';
         setLastAgentRun((prev) =>
           prev.runSeq !== seq
             ? prev
@@ -518,6 +767,146 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       } finally {
         setActiveRequests((n) => Math.max(0, n - 1));
       }
+    },
+    []
+  );
+
+  const applyOrchestrationResult = useCallback(
+    (orch: OrchestrateResponse, payload: PatientDispatchPayload) => {
+      const seq = ++runSeqRef.current;
+      const result = (orch.result ?? {}) as Record<string, unknown>;
+      const rec = result.dispatch_recommendation as RealDispatchRecommendation | undefined;
+      const optReport = result.optimization_result as Record<string, unknown> | undefined;
+      const wfData = result.langgraph_workflow as WorkflowStatusData | undefined;
+      const optId = String(result.optimization_id ?? `OPT-${orch.emergency_id}`);
+      const nowIso = new Date().toISOString();
+      const mapStage = (s?: string): AgentStageState => {
+        if (!s) return 'IDLE';
+        const lower = s.toLowerCase();
+        if (lower === 'completed') return 'COMPLETED';
+        if (lower === 'running') return 'RUNNING';
+        if (lower === 'failed') return 'FAILED';
+        if (lower === 'interrupted') return 'INTERRUPTED';
+        if (lower === 'skipped') return 'IDLE';
+        return 'IDLE';
+      };
+      const st = orch.agent_statuses ?? {};
+      const wfStatusLower = String(orch.status ?? '').toLowerCase();
+      const apprLower = String(orch.approval_status ?? '').toLowerCase();
+      const durationMs = Math.round(Number(orch.total_duration_ms ?? 0));
+
+      const derivedDecision: LiveAgentRunState['reviewerDecision'] =
+        apprLower === 'approved'
+          ? 'APPROVED'
+          : apprLower === 'rejected'
+            ? 'REJECTED'
+            : apprLower === 'escalated_external'
+              ? 'ESCALATED_EXTERNAL'
+              : 'PENDING';
+
+      const orchestratorStage: AgentStageState =
+        wfStatusLower === 'failed' || wfStatusLower === 'cancelled'
+          ? 'FAILED'
+          : wfStatusLower === 'running'
+            ? 'RUNNING'
+            : wfStatusLower === 'approved_for_manual_dispatch' || wfStatusLower === 'completed'
+              ? 'COMPLETED'
+              : wfStatusLower === 'rejected_by_human_reviewer' || wfStatusLower === 'escalated_external'
+                ? 'ESCALATED'
+                : wfStatusLower === 'awaiting_human_approval' || wfData?.interrupted_for_human_approval
+                  ? 'INTERRUPTED'
+                  : 'COMPLETED';
+
+      const approvalStage: AgentStageState =
+        apprLower === 'approved'
+          ? 'COMPLETED'
+          : apprLower === 'rejected' || apprLower === 'escalated_external'
+            ? 'ESCALATED'
+            : apprLower === 'cancelled'
+              ? 'FAILED'
+              : wfStatusLower === 'awaiting_human_approval' || wfData?.interrupted_for_human_approval || rec?.recommended_hospital
+                ? 'ESCALATED'
+                : 'IDLE';
+
+      const latestDecisionEntry = Array.isArray(orch.decision_history) && orch.decision_history.length > 0
+        ? orch.decision_history[orch.decision_history.length - 1]
+        : null;
+
+      setLastAgentRun({
+        runSeq: seq,
+        running: false,
+        submittedAtUtc: orch.created_at_utc ?? nowIso,
+        ranAtUtc: orch.completed_at_utc ?? orch.updated_at_utc ?? nowIso,
+        payload,
+        workflowId: orch.workflow_id,
+        optimizationId: optId,
+        dispatchResp: rec
+          ? {
+              contract_version: '1.0.0',
+              request_id: orch.execution_id,
+              status: rec.escalation_required ? 'ESCALATED' : 'OK',
+              data: { recommendation: rec },
+              warnings: rec.warnings ?? [],
+              timestamp_utc: orch.completed_at_utc ?? nowIso,
+            }
+          : null,
+        batchResp: optReport
+          ? {
+              contract_version: '1.0.0',
+              request_id: orch.execution_id,
+              status: optReport.pipeline_status === 'COMPONENT_FAILURE_ESCALATED' ? 'ESCALATED' : 'OK',
+              data: { report: optReport },
+              warnings: [],
+              timestamp_utc: orch.completed_at_utc ?? nowIso,
+            }
+          : null,
+        workflowResp: wfData
+          ? {
+              contract_version: '1.0.0',
+              request_id: orch.execution_id,
+              status: wfData.interrupted_for_human_approval && apprLower === 'pending' ? 'INTERRUPTED' : 'OK',
+              data: wfData,
+              warnings: [],
+              timestamp_utc: orch.completed_at_utc ?? nowIso,
+            }
+          : null,
+        approveResp: latestDecisionEntry
+          ? {
+              contract_version: '1.0.0',
+              request_id: orch.execution_id,
+              status: 'OK',
+              data: wfData ?? null,
+              warnings: [],
+              timestamp_utc: String(latestDecisionEntry.decided_at_utc ?? orch.updated_at_utc ?? nowIso),
+            }
+          : null,
+        apiMeta: {
+          dispatch: rec ? { status: rec.escalation_required ? 'ESCALATED' : 'OK', completedAtUtc: orch.completed_at_utc ?? nowIso, durationMs } : null,
+          batch: optReport ? { status: String(optReport.pipeline_status ?? 'OK'), completedAtUtc: orch.completed_at_utc ?? nowIso, durationMs } : null,
+          workflowStart: wfData ? { status: wfData.interrupted_for_human_approval ? 'INTERRUPTED' : 'OK', completedAtUtc: orch.completed_at_utc ?? nowIso, durationMs } : null,
+          workflowApprove: latestDecisionEntry
+            ? { status: String(latestDecisionEntry.decision ?? 'OK'), completedAtUtc: String(latestDecisionEntry.decided_at_utc ?? nowIso), durationMs: 0 }
+            : null,
+        },
+        reviewerDecision: derivedDecision,
+        apiError: null,
+        stageStates: {
+          emergency: mapStage(st.emergency_intelligence),
+          hospital: mapStage(st.hospital_intelligence),
+          dispatch: rec?.escalation_required ? 'ESCALATED' : mapStage(st.intelligent_dispatch),
+          optimization: mapStage(st.resource_optimization),
+          orchestrator: orchestratorStage,
+          approval: approvalStage,
+          replanning:
+            st.dynamic_replanning === 'completed'
+              ? 'COMPLETED'
+              : st.dynamic_replanning === 'failed'
+                ? 'FAILED'
+                : st.dynamic_replanning === 'running'
+                  ? 'RUNNING'
+                  : 'IDLE',
+        },
+      });
     },
     []
   );
@@ -585,11 +974,11 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (!cleanedClinician || BLOCKED_ACTORS.has(cleanedClinician.toLowerCase())) {
         return {
           ok: false,
-          error: 'Human clinician ID required. AI/LLM/automated actors cannot confirm severity.',
+          error: 'Please enter a valid staff ID to confirm this request.',
         };
       }
       if (queue.some((q) => q.emergencyId === cleanedId)) {
-        return { ok: false, error: `Duplicate emergency ID '${cleanedId}' rejected (idempotency guard).` };
+        return { ok: false, error: `Request ID '${cleanedId}' is already in the list.` };
       }
       if (
         !Number.isFinite(sub.latitude) ||
@@ -599,7 +988,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         sub.longitude < -180 ||
         sub.longitude > 180
       ) {
-        return { ok: false, error: 'Invalid geographic coordinates.' };
+        return { ok: false, error: 'Please enter a valid map location.' };
       }
 
       const itemId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -641,13 +1030,34 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         request_timestamp_utc: report?.as_of_timestamp_utc ?? '2025-06-29T20:00:00Z',
       };
 
-      // Invoke REAL FastAPI AI Engine (updates BOTH the queue AND /agents live console!)
-      void runLiveAgentPipeline(payload).then((res) => {
+      // Persist in SQLite first (when connected), then run live recommendation pipeline.
+      const registerAndRun = async () => {
+        if (backendHealth?.liveBackendConnected) {
+          await postRegisterEmergency({
+            emergency_id: entry.emergencyId,
+            patient_id: entry.patientId,
+            clinician_id: entry.clinicianId,
+            severity: entry.severity,
+            required_specialty: entry.specialty,
+            required_bed_type: entry.bedType,
+            emergency_category: specialtyToCategory(entry.specialty),
+            latitude: entry.latitude,
+            longitude: entry.longitude,
+            requires_icu: entry.requiresIcu,
+            requires_ventilator: entry.requiresVentilator,
+            requires_oxygen: false,
+            request_timestamp_utc: payload.request_timestamp_utc,
+          }).catch(() => null);
+        }
+        return runLiveAgentPipeline(payload);
+      };
+
+      void registerAndRun().then((res) => {
         if (!res.ok || !res.rec) {
           setQueue((prev) =>
             prev.map((q) =>
               q.id === itemId
-                ? { ...q, status: 'FAILED', rejectionNote: res.error ?? 'Backend API failed.' }
+                ? { ...q, status: 'FAILED', rejectionNote: res.error ?? 'Unable to complete request.' }
                 : q
             )
           );
@@ -673,11 +1083,14 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               : q
           )
         );
+        if (backendHealth?.liveBackendConnected) {
+          void getDashboardSummary().then(setDashboardSummary).catch(() => {});
+        }
       });
 
       return { ok: true };
     },
-    [queue, report, runLiveAgentPipeline]
+    [queue, report, runLiveAgentPipeline, backendHealth?.liveBackendConnected]
   );
 
   const enqueueBurst = useCallback(
@@ -710,6 +1123,15 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setQueue((prev) =>
         prev.map((q) => (q.id === id ? { ...q, status, rejectionNote: note ?? q.rejectionNote } : q))
       );
+      if (target?.emergencyId && backendHealth?.liveBackendConnected && (status === 'APPROVED' || status === 'REJECTED')) {
+        void patchEmergencyStatus(
+          target.emergencyId,
+          status === 'APPROVED' ? 'approved' : 'rejected',
+          note ?? `Updated from desk by ${target.clinicianId}`
+        )
+          .then(() => getDashboardSummary().then(setDashboardSummary))
+          .catch(() => {});
+      }
       if (target?.workflowId && (status === 'APPROVED' || status === 'REJECTED')) {
         void submitWorkflowApproval(
           status,
@@ -719,7 +1141,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         );
       }
     },
-    [queue, submitWorkflowApproval]
+    [queue, submitWorkflowApproval, backendHealth?.liveBackendConnected]
   );
 
   const clearCompletedQueue = useCallback(() => {
@@ -731,6 +1153,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       report,
       mlValidation,
       benchmarks,
+      dashboardSummary,
       backendHealth,
       loading,
       error,
@@ -741,6 +1164,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       runLiveModelInference,
       lastAgentRun,
       runLiveAgentPipeline,
+      applyOrchestrationResult,
       submitWorkflowApproval,
       queue,
       activeRequests,
@@ -751,12 +1175,24 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       motion,
       setMotion,
       sessionUser,
-      setSessionUser,
+      authSession,
+      authConfig,
+      authReady,
+      authNotice,
+      clearAuthNotice,
+      signIn,
+      signInWithGoogle,
+      signUp,
+      logout,
+      viewMode,
+      setViewMode,
+      isAdminView,
     }),
     [
       report,
       mlValidation,
       benchmarks,
+      dashboardSummary,
       backendHealth,
       loading,
       error,
@@ -767,6 +1203,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       runLiveModelInference,
       lastAgentRun,
       runLiveAgentPipeline,
+      applyOrchestrationResult,
       submitWorkflowApproval,
       queue,
       activeRequests,
@@ -776,6 +1213,18 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       clearCompletedQueue,
       motion,
       sessionUser,
+      authSession,
+      authConfig,
+      authReady,
+      authNotice,
+      clearAuthNotice,
+      signIn,
+      signInWithGoogle,
+      signUp,
+      logout,
+      viewMode,
+      setViewMode,
+      isAdminView,
     ]
   );
 

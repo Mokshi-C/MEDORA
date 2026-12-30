@@ -320,18 +320,33 @@ class MediFlowAIEngineAdapter:
                 registry=self._workflow_registry,
             )
             interrupted = "__interrupt__" in result
+            payload = (
+                HumanApprovalPayload.model_validate(result["__interrupt__"][0].value)
+                if interrupted
+                else None
+            )
             final_rec = (
                 OrchestratedDispatchReport.model_validate(result["final_recommendation"])
                 if result.get("final_recommendation")
                 else None
+            )
+            effective_status = (
+                "AWAITING_HUMAN_APPROVAL"
+                if interrupted
+                else (
+                    final_rec.pipeline_status
+                    if final_rec is not None
+                    else result.get("pipeline_status", "REASSESSMENT_REQUIRED")
+                )
             )
             return APIResponseEnvelope(
                 correlation_id=correlation_id,
                 status="INTERRUPTED" if interrupted else "OK",
                 data=WorkflowStatusResponse(
                     workflow_id=req.workflow_id,
-                    pipeline_status=result.get("pipeline_status", "REASSESSMENT_REQUIRED"),
+                    pipeline_status=effective_status,
                     interrupted_for_human_approval=interrupted,
+                    human_approval_payload=payload,
                     final_recommendation=final_rec,
                 ),
                 warnings=list(result.get("warnings", [])),

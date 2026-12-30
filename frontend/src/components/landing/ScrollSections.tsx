@@ -30,7 +30,7 @@ const GlassBlock: React.FC<{ className?: string; children: React.ReactNode }> = 
 );
 
 export const ScrollSections: React.FC = () => {
-  const { report, mlValidation } = useData();
+  const { report } = useData();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [sent, setSent] = useState(false);
 
@@ -75,32 +75,31 @@ export const ScrollSections: React.FC = () => {
               Coordinating emergency response across entire hospital networks.
             </h2>
             <p className="mt-4 text-[#564666] leading-relaxed text-sm sm:text-base">
-              Built as a safety-first multi-agent intelligence engine, MediFlow evaluates live-style
-              bed availability, specialist coverage, operational restrictions, and travel distance
-              simultaneously—keeping human clinicians in final command of every dispatch decision.
+              MEDORA helps hospital teams check open beds, specialist availability, and travel distance
+              at a glance—while keeping staff in final control of every emergency transfer.
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
               <Link
                 to="/hospitals"
                 className="px-5 py-2.5 rounded-2xl bg-[#a78bfa] text-white font-semibold text-sm hover:bg-[#9575f5] transition"
               >
-                Explore Hospital Network
+                View Hospitals
               </Link>
               <Link
                 to="/ambulances"
                 className="px-5 py-2.5 rounded-2xl bg-white/80 text-[#3c2c4f] border border-white/95 font-semibold text-sm hover:bg-white transition"
               >
-                Open Live Map
+                Open Map
               </Link>
             </div>
           </GlassBlock>
 
           <div className="l-reveal lg:col-span-5 grid grid-cols-2 gap-4">
             {[
-              { label: 'Hospitals Connected', value: String(totalHospitals), sub: `${operational} operational` },
-              { label: 'Occupied Patients', value: totalOccupied ? totalOccupied.toLocaleString() : '—', sub: 'Synthetic snapshot' },
-              { label: 'AI Orchestrator Nodes', value: '8', sub: 'LangGraph workflow' },
-              { label: 'Demand Model R²', value: mlValidation ? mlValidation.targets.emergency_demand.model_metrics.r2.toFixed(3) : '0.793', sub: 'XGBoost (+3h)' },
+              { label: 'Hospitals Connected', value: String(totalHospitals), sub: `${operational} open now` },
+              { label: 'Current Patients', value: totalOccupied ? totalOccupied.toLocaleString() : '—', sub: 'Demo overview' },
+              { label: 'Review Steps', value: '7', sub: 'Staff-supervised flow' },
+              { label: 'Forecast Horizon', value: '3 hrs', sub: 'Updated bed outlook' },
             ].map((k) => (
               <GlassBlock key={k.label} className="p-6 hover:border-[#a78bfa]/55 transition">
                 <div className="text-3xl font-extrabold text-[#9575f5]">{k.value}</div>
@@ -125,20 +124,20 @@ export const ScrollSections: React.FC = () => {
           {[
             {
               icon: Siren,
-              title: 'Rapid Triage Intake',
-              desc: 'Clinician-confirmed severity, ICU/ventilator flags, specialty matching, and duplicate emergency quarantine.',
+              title: 'Emergency Patient Intake',
+              desc: 'Enter patient urgency, care needs, and required beds with staff confirmation.',
               to: '/allocation',
             },
             {
               icon: Truck,
-              title: 'Dynamic Dispatch & Routing',
-              desc: 'Haversine straight-line screening and OpenStreetMap route visualization connected to hospital readiness.',
+              title: 'Map & Distances',
+              desc: 'See open hospitals on the map and compare straight-line distances quickly.',
               to: '/ambulances',
             },
             {
               icon: Building2,
-              title: 'Hospital Capacity Monitoring',
-              desc: 'Tracks observed general, ICU, emergency beds, ventilators, specialists, and 50% limited-status caps.',
+              title: 'Hospital Bed Overview',
+              desc: 'Track open general, ICU, and emergency beds, ventilators, and on-call specialists.',
               to: '/hospitals',
             },
           ].map((item) => (
@@ -162,21 +161,21 @@ export const ScrollSections: React.FC = () => {
         </div>
       </section>
 
-      {/* HEALTHCARE TECHNOLOGY */}
+      {/* HEALTHCARE FEATURES */}
       <section id="technology" className="max-w-7xl mx-auto px-4 sm:px-8 py-20">
         <div className="l-reveal text-center max-w-2xl mx-auto mb-12">
           <div className="text-xs font-bold uppercase tracking-[0.2em] text-[#9575f5] mb-2">
-            Healthcare Technology
+            Built for Hospital Teams
           </div>
-          <h2 className="text-3xl sm:text-4xl font-bold">Intelligent multi-agent infrastructure</h2>
+          <h2 className="text-3xl sm:text-4xl font-bold">Clear decisions, faster coordination</h2>
         </div>
 
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
           {[
-            { icon: Activity, title: 'XGBoost Forecasting', desc: 'Predicts +3h bed occupancy & emergency arrivals strictly separate from confirmed capacity.' },
-            { icon: Cpu, title: 'OR-Tools CP-SAT', desc: '4-stage lexicographic optimization across shared beds, ventilators, doctors, and nurses.' },
-            { icon: Bot, title: 'LangGraph Orchestration', desc: '8-node state machine with interrupt/resume checkpoints and full audit logging.' },
-            { icon: RefreshCw, title: 'Dynamic Replanning', desc: 'Detects closures, bed drops, and new emergencies with SHA-256 event deduplication.' },
+            { icon: Activity, title: 'Bed Forecasts', desc: 'Estimates expected bed usage and emergency demand for the next 3 hours.' },
+            { icon: Cpu, title: 'Hospital Allocation', desc: 'Checks shared beds, ventilators, and staff so nothing is double-booked.' },
+            { icon: Bot, title: 'Coordination Process', desc: 'Guides every emergency request step by step with full history.' },
+            { icon: RefreshCw, title: 'Find Another Hospital', desc: 'Quickly surfaces backup hospitals if beds fill up or a site closes.' },
           ].map((tech) => (
             <GlassBlock key={tech.title} className="l-reveal p-6 hover:border-[#a78bfa]/50 transition">
               <tech.icon className="w-7 h-7 text-[#9575f5] mb-4" />
@@ -198,10 +197,10 @@ export const ScrollSections: React.FC = () => {
 
         <div className="grid md:grid-cols-4 gap-4">
           {[
-            { step: '01', title: 'Validate Request', desc: 'Clinician confirms severity, specialty, ICU, and ventilator needs.' },
-            { step: '02', title: 'Screen 50 Hospitals', desc: 'Hard compatibility checks exclude closed or under-equipped facilities.' },
-            { step: '03', title: 'Optimize Batch', desc: 'CP-SAT assigns competing emergencies without exceeding shared limits.' },
-            { step: '04', title: 'Human Approval', desc: 'Supervisor reviews alternatives and authorizes final manual dispatch.' },
+            { step: '01', title: 'Register Request', desc: 'Staff confirms urgency, care type, ICU, and ventilator needs.' },
+            { step: '02', title: 'Check Hospitals', desc: 'Rules out closed hospitals or sites missing required care.' },
+            { step: '03', title: 'Review Matches', desc: 'Compares open beds, staff, and distance across hospitals.' },
+            { step: '04', title: 'Approval Required', desc: 'A coordinator approves the best hospital before transfer.' },
           ].map((s) => (
             <GlassBlock key={s.step} className="l-reveal p-6 relative">
               <div className="text-3xl font-extrabold text-[#a78bfa]/70 mb-2">{s.step}</div>
@@ -221,7 +220,7 @@ export const ScrollSections: React.FC = () => {
             </div>
             <h2 className="text-3xl font-bold">Partner with MEDORA</h2>
             <p className="text-sm text-[#564666] leading-relaxed">
-              Ready to connect a live hospital feed, Member 2 FastAPI backend, or regional EMS command desk? Reach out to our coordination team.
+              Interested in connecting your hospital network or emergency coordination desk? Reach out to our team.
             </p>
             <div className="space-y-2.5 text-sm text-[#4a3a5c] pt-2">
               <div className="flex items-center gap-2.5"><Mail className="w-4 h-4 text-[#9575f5]" /> coordination@mediflow.ai</div>
@@ -230,7 +229,7 @@ export const ScrollSections: React.FC = () => {
             </div>
             <div className="pt-3 flex items-center gap-2 text-xs text-emerald-700 font-medium">
               <ShieldCheck className="w-4 h-4" />
-              Synthetic demonstration data only · No live hospital claims
+              Demo hospital data only · Staff approval required
             </div>
           </div>
 

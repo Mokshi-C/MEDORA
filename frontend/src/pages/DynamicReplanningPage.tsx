@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, CopyCheck, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { friendlyError, friendlyStatus } from '../lib/labels';
 import { postDynamicReplanning, type APIEnvelope } from '../lib/api';
 import { GlassPanel, MagneticButton } from '../components/GlassEffects';
 
@@ -14,7 +15,7 @@ const SCENARIO_EVENT_TYPE: Record<ScenarioKey, string> = {
 };
 
 export const DynamicReplanningPage: React.FC = () => {
-  const { report, backendHealth, lastAgentRun, forecastTimestampUtc } = useData();
+  const { report, backendHealth, lastAgentRun, forecastTimestampUtc, isAdminView } = useData();
   const hospitals = report?.hospitals ?? [];
   const defaultHid =
     lastAgentRun.dispatchResp?.data?.recommendation?.recommended_hospital?.hospital_id ?? 'H023';
@@ -150,9 +151,11 @@ export const DynamicReplanningPage: React.FC = () => {
       setResponse(res);
     } catch (err) {
       setErrMsg(
-        err instanceof Error
-          ? `Replanning API call failed: ${err.message}. Ensure ai_engine_api.main is running.`
-          : 'Backend unreachable.'
+        isAdminView
+          ? (err instanceof Error
+              ? `Replanning API call failed: ${err.message}. Ensure ai_engine_api.main is running.`
+              : 'Backend unreachable.')
+          : friendlyError(err instanceof Error ? err.message : null, 'Unable to connect right now. Please try again.')
       );
     } finally {
       setRunning(false);
@@ -164,21 +167,32 @@ export const DynamicReplanningPage: React.FC = () => {
         status?: string;
         version_info?: { replan_version?: number; trigger_event_ids?: string[]; new_workflow_id?: string };
         reassessment?: { reason_codes?: string[]; invalidated_emergency_ids?: string[] };
-        change_report?: { human_readable_summary?: string };
+        updated_optimization_result?: {
+          solver_status?: string;
+          optimization_status?: string;
+          patient_assignments?: Array<{ emergency_id?: string; assigned_hospital_id?: string; distance_km?: number; operating_status?: string }>;
+          unassigned_patients?: Array<{ emergency_id?: string; reasons?: string[] }>;
+        } | null;
+        change_report?: {
+          human_readable_summary?: string;
+          changed_assignments?: Array<{ emergency_id?: string; previous_hospital_id?: string; updated_hospital_id?: string }>;
+        };
         warnings?: string[];
         requires_human_approval?: boolean;
         human_reapproval_required?: boolean;
       }
     | undefined;
+  const newAssignments = resultObj?.updated_optimization_result?.patient_assignments ?? [];
+  const unassignedCount = resultObj?.updated_optimization_result?.unassigned_patients?.length ?? 0;
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl sm:text-3xl font-bold text-[#241931]">Dynamic Replanning Monitor</h1>
+        <h1 className="text-2xl sm:text-3xl font-bold text-[#241931]">Find Another Hospital</h1>
         <p className="text-sm text-[#564666] mt-1">
-          Calls real Phase 7 <code>POST /api/v1/ai/replanning/evaluate</code> for emergency{' '}
-          <code className="font-bold">{activeRequest.emergency_id}</code> ({lastAgentRun.payload ? 'synced from active run' : 'default cardiac sample'}).
-          Never automatically transfers patients, reserves beds, or cancels hospital acceptance.
+          Check what happens if a hospital closes or runs out of beds for request{' '}
+          <strong className="font-bold">{activeRequest.emergency_id}</strong>. Staff must approve any transfer change.
+          {isAdminView && <> (<code>POST /api/v1/ai/replanning/evaluate</code>)</>}
         </p>
       </div>
 
@@ -199,30 +213,30 @@ export const DynamicReplanningPage: React.FC = () => {
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#4a3a5c] mb-1">Resource Change Event</label>
+            <label className="block text-xs font-semibold text-[#4a3a5c] mb-1">What Changed?</label>
             <select
               value={scenario}
               onChange={(e) => setScenario(e.target.value as ScenarioKey)}
               className="w-full rounded-xl bg-white/80 border border-white/95 px-3 py-2"
             >
-              <option value="CLOSE">Hospital Becomes Completely Unavailable</option>
-              <option value="LOSE_ICU">ICU Beds Drop to 0</option>
-              <option value="LOSE_VENT">Ventilators Drop to 0</option>
-              <option value="INCREASE_ICU">ICU Capacity Increases (+5)</option>
+              <option value="CLOSE">Hospital Closed</option>
+              <option value="LOSE_ICU">No ICU Beds Left</option>
+              <option value="LOSE_VENT">No Ventilators Left</option>
+              <option value="INCREASE_ICU">5 More ICU Beds Opened</option>
             </select>
           </div>
           <div className="flex flex-wrap gap-2">
             <MagneticButton variant="primary" onClick={() => void handleEvaluate(false)} disabled={running || !report}>
               {running ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-              Evaluate Replanning
+              Check Backup Options
             </MagneticButton>
-            {lastEventId && (
+            {isAdminView && lastEventId && (
               <button
                 type="button"
                 disabled={running}
                 onClick={() => void handleEvaluate(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/75 border border-white/95 text-xs font-semibold text-[#4a3a5c] hover:bg-white cursor-pointer"
-                title="Re-submits the exact same event_id to verify Phase 7 EventDeduplicator"
+                title="Re-submits the exact same event_id to verify duplicate protection"
               >
                 <CopyCheck className="w-3.5 h-3.5 text-[#a78bfa]" />
                 Test Duplicate Event
@@ -233,21 +247,23 @@ export const DynamicReplanningPage: React.FC = () => {
 
         {targetHospitalBefore && (
           <div className="rounded-2xl bg-white/65 border border-white/90 px-4 py-2.5 text-xs text-[#4a3a5c]">
-            <strong>Before Event ({targetHid}):</strong> Status <strong>{targetHospitalBefore.dispatch_assessment.operating_status}</strong> ·
-            Free Gen: <strong>{targetHospitalBefore.observed_dispatchable_resources.available_general_beds}</strong> ·
-            Free ICU: <strong>{targetHospitalBefore.observed_dispatchable_resources.available_icu_beds}</strong> ·
-            Free Vents: <strong>{targetHospitalBefore.observed_dispatchable_resources.available_ventilators}</strong>
+            <strong>Current Availability ({targetHid}):</strong> Status <strong>{friendlyStatus(targetHospitalBefore.dispatch_assessment.operating_status)}</strong> ·
+            Open General: <strong>{targetHospitalBefore.observed_dispatchable_resources.available_general_beds}</strong> ·
+            Open ICU: <strong>{targetHospitalBefore.observed_dispatchable_resources.available_icu_beds}</strong> ·
+            Ventilators: <strong>{targetHospitalBefore.observed_dispatchable_resources.available_ventilators}</strong>
           </div>
         )}
 
         <div className="text-xs text-[#6d5b80]">
-          Backend Status:{' '}
+          System Status:{' '}
           <strong>
             {backendHealth?.liveBackendConnected
-              ? `Connected (OR-Tools: ${backendHealth.ortoolsAvailable ? 'Available' : 'Blocked on Windows'})`
-              : 'Disconnected — start ai_engine_api.main'}
+              ? isAdminView
+                ? `Connected (OR-Tools: ${backendHealth.ortoolsAvailable ? 'Available' : 'Blocked on Windows'})`
+                : 'Connected'
+              : 'Unable to Connect'}
           </strong>
-          {lastEventId && <> · Last Event ID: <code>{lastEventId}</code></>}
+          {isAdminView && lastEventId && <> · Last Event ID: <code>{lastEventId}</code></>}
         </div>
 
         {errMsg && (
@@ -262,8 +278,8 @@ export const DynamicReplanningPage: React.FC = () => {
         <GlassPanel variant="strong" reflect={false} className="rounded-3xl p-6 space-y-4">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div>
-              <h2 className="text-lg font-bold text-[#241931]">Replanning Status: {resultObj.status}</h2>
-              {resultObj.version_info && (
+              <h2 className="text-lg font-bold text-[#241931]">Result: {friendlyStatus(resultObj.status)}</h2>
+              {isAdminView && resultObj.version_info && (
                 <div className="text-xs text-[#6d5b80] mt-0.5">
                   Version: <strong>v{resultObj.version_info.replan_version}</strong> · New Workflow:{' '}
                   <code>{resultObj.version_info.new_workflow_id}</code> · Triggers:{' '}
@@ -273,10 +289,10 @@ export const DynamicReplanningPage: React.FC = () => {
             </div>
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/12 text-emerald-700 text-xs font-semibold">
               <ShieldCheck className="w-4 h-4" />
-              Human Approval Required: {String(resultObj.requires_human_approval ?? resultObj.human_reapproval_required ?? true)}
+              Approval Required
             </span>
           </div>
-          {resultObj.reassessment?.reason_codes && (
+          {isAdminView && resultObj.reassessment?.reason_codes && (
             <div className="flex flex-wrap gap-2">
               {resultObj.reassessment.reason_codes.map((c) => (
                 <span key={c} className="px-2.5 py-1 rounded-full bg-purple-500/12 text-purple-800 text-xs font-semibold">
@@ -285,17 +301,36 @@ export const DynamicReplanningPage: React.FC = () => {
               ))}
             </div>
           )}
+          {newAssignments.length > 0 ? (
+            <div className="rounded-2xl bg-emerald-500/8 border border-emerald-500/20 p-4 space-y-1.5 text-xs text-[#241931]">
+              <div className="font-bold uppercase tracking-wider text-emerald-800">
+                New Recommended Hospital{isAdminView && resultObj.updated_optimization_result?.solver_status ? ` (Solver: ${resultObj.updated_optimization_result.solver_status})` : ''}
+              </div>
+              {newAssignments.map((a) => (
+                <div key={String(a.emergency_id)} className="text-sm font-semibold">
+                  {String(a.emergency_id)}: <span className="text-[#6d5b80] line-through">{targetHid}</span> → <span className="text-emerald-700">{String(a.assigned_hospital_id)}</span>
+                  {a.distance_km != null && <span className="text-xs font-normal text-[#564666]"> ({String(a.distance_km)} km · {friendlyStatus(a.operating_status)})</span>}
+                </div>
+              ))}
+            </div>
+          ) : unassignedCount > 0 ? (
+            <div className="rounded-2xl bg-rose-500/10 border border-rose-400/30 p-4 text-xs text-rose-800 font-semibold">
+              No suitable alternative hospital found with available beds and staff.
+            </div>
+          ) : null}
           {resultObj.change_report?.human_readable_summary && (
             <p className="text-sm text-[#3c2c4f]">{resultObj.change_report.human_readable_summary}</p>
           )}
-          <details className="rounded-2xl bg-white/60 border border-white/85 p-3.5 text-xs">
-            <summary className="font-semibold text-[#4a3a5c] cursor-pointer">
-              Inspect Raw Phase 7 ReplanningResponse (JSON)
-            </summary>
-            <pre className="mt-2 max-h-72 overflow-auto text-[11px] text-[#3c2c4f]">
-              {JSON.stringify(response, null, 2)}
-            </pre>
-          </details>
+          {isAdminView && (
+            <details className="rounded-2xl bg-white/60 border border-white/85 p-3.5 text-xs">
+              <summary className="font-semibold text-[#4a3a5c] cursor-pointer">
+                Technical Response Details (Admin)
+              </summary>
+              <pre className="mt-2 max-h-72 overflow-auto text-[11px] text-[#3c2c4f]">
+                {JSON.stringify(response, null, 2)}
+              </pre>
+            </details>
+          )}
         </GlassPanel>
       )}
     </div>

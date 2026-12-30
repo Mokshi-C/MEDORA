@@ -34,16 +34,18 @@ export class ErrorBoundary extends Component<Props, State> {
             <AlertTriangle className="w-6 h-6" />
           </div>
           <h2 className="text-xl font-semibold text-slate-900 mb-2">
-            Recovered from a UI error
+            Something went wrong on this screen
           </h2>
-          <p className="text-sm text-slate-600 mb-6 break-words">{this.state.message}</p>
+          <p className="text-sm text-slate-600 mb-6 break-words">
+            Please reload this page to continue.
+          </p>
           <button
             type="button"
             onClick={this.handleReset}
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-slate-900 text-white text-sm font-medium hover:bg-slate-800 transition cursor-pointer"
           >
             <RotateCcw className="w-4 h-4" />
-            Reload View
+            Reload Page
           </button>
         </div>
       );

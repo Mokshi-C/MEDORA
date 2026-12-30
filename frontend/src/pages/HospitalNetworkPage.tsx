@@ -1,13 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { Filter, RotateCcw, Search, Users, X } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { patchHospitalStatus, putHospitalResources } from '../lib/api';
+import { friendlyError, friendlyStatus } from '../lib/labels';
 import type { HospitalIntelligenceRecord, OperatingStatus } from '../types/mediflow';
 import { GlassPanel, StatusIndicator, TiltGlassCard } from '../components/GlassEffects';
 
 type SpecialistFilter = 'ALL' | 'cardiology' | 'neurology' | 'trauma_care' | 'orthopaedics';
 
 export const HospitalNetworkPage: React.FC = () => {
-  const { report } = useData();
+  const { report, loading, error, backendHealth, refreshAll } = useData();
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | OperatingStatus>('ALL');
   const [cityFilter, setCityFilter] = useState<string>('ALL');
@@ -16,6 +18,55 @@ export const HospitalNetworkPage: React.FC = () => {
   const [specialistFilter, setSpecialistFilter] = useState<SpecialistFilter>('ALL');
   const [requireVentilator, setRequireVentilator] = useState<boolean>(false);
   const [selected, setSelected] = useState<HospitalIntelligenceRecord | null>(null);
+  const [editStatus, setEditStatus] = useState<OperatingStatus>('Operational');
+  const [editGen, setEditGen] = useState<string>('0');
+  const [editIcu, setEditIcu] = useState<string>('0');
+  const [editEr, setEditEr] = useState<string>('0');
+  const [editVent, setEditVent] = useState<string>('0');
+  const [saving, setSaving] = useState(false);
+  const [saveMsg, setSaveMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const openHospital = (h: HospitalIntelligenceRecord) => {
+    setSelected(h);
+    setEditStatus(h.dispatch_assessment.operating_status);
+    setEditGen(String(h.observed_dispatchable_resources.available_general_beds));
+    setEditIcu(String(h.observed_dispatchable_resources.available_icu_beds));
+    setEditEr(String(h.observed_dispatchable_resources.available_emergency_beds));
+    setEditVent(String(h.observed_dispatchable_resources.available_ventilators));
+    setSaveMsg(null);
+  };
+
+  const handleSaveHospital = async () => {
+    if (!selected) return;
+    setSaving(true);
+    setSaveMsg(null);
+    const hid = selected.profile.hospital_id;
+    try {
+      const stRes = await patchHospitalStatus(hid, editStatus);
+      if (!stRes.ok) {
+        setSaveMsg({ ok: false, text: friendlyError(stRes.error, 'Unable to update status.') });
+        return;
+      }
+      if (editStatus !== 'Completely Unavailable') {
+        const resRes = await putHospitalResources(hid, {
+          available_general_beds: Math.max(0, Number(editGen) || 0),
+          available_icu_beds: Math.max(0, Number(editIcu) || 0),
+          available_emergency_beds: Math.max(0, Number(editEr) || 0),
+          available_ventilators: Math.max(0, Number(editVent) || 0),
+        });
+        if (!resRes.ok) {
+          setSaveMsg({ ok: false, text: friendlyError(resRes.error, 'Unable to update beds.') });
+          return;
+        }
+      }
+      setSaveMsg({ ok: true, text: 'Saved. Hospital information updated.' });
+      await refreshAll();
+    } catch (err) {
+      setSaveMsg({ ok: false, text: friendlyError(err instanceof Error ? err.message : null) });
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const cities = useMemo(() => {
     const set = new Set<string>();
@@ -125,9 +176,9 @@ export const HospitalNetworkPage: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-[#241931]">Hospital Network</h1>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#241931]">Hospitals</h1>
           <p className="text-sm text-[#564666] mt-1">
-            All {kpiSummary.total} hospitals: current patient load (occupied) and observed available beds separated from +3h forecasts.
+            All {kpiSummary.total} hospitals showing current patients, open beds, and expected demand.
           </p>
         </div>
 
@@ -144,21 +195,46 @@ export const HospitalNetworkPage: React.FC = () => {
                     : 'bg-white/65 text-[#4a3a5c] border-white/90 hover:bg-white'
                 }`}
               >
-                {st === 'ALL' ? 'All' : st}
+                {st === 'ALL' ? 'All' : friendlyStatus(st)}
               </button>
             )
           )}
         </div>
       </div>
 
+      {loading && !report && (
+        <GlassPanel variant="subtle" reflect={false} className="rounded-3xl p-6 text-center text-sm font-medium text-[#5b3cc4]">
+          Loading real hospital capacity data…
+        </GlassPanel>
+      )}
+
+      {!loading && error && !report && (
+        <GlassPanel variant="subtle" reflect={false} className="rounded-3xl p-6 flex flex-wrap items-center justify-between gap-3 border border-rose-400/30 bg-rose-500/8 text-sm text-rose-800">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void refreshAll()}
+            className="px-4 py-2 rounded-xl bg-white/90 text-xs font-semibold text-rose-800 border border-rose-300/60 hover:bg-white cursor-pointer"
+          >
+            Retry
+          </button>
+        </GlassPanel>
+      )}
+
+      {!loading && !error && report && report.hospitals.length === 0 && (
+        <GlassPanel variant="subtle" reflect={false} className="rounded-3xl p-6 text-center text-sm text-[#564666]">
+          No hospital records were returned by the server.
+        </GlassPanel>
+      )}
+
       {/* Summary KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         {[
           { label: 'Total', value: kpiSummary.total, accent: 'text-[#241931]' },
-          { label: 'Operational', value: kpiSummary.operational, accent: 'text-emerald-700' },
-          { label: 'Temporarily Limited', value: kpiSummary.limited, accent: 'text-amber-700' },
-          { label: 'Unavailable', value: kpiSummary.unavailable, accent: 'text-rose-700' },
-          { label: 'Eligible', value: kpiSummary.eligible, accent: 'text-[#7c5ce0]' },
+          { label: 'Open', value: kpiSummary.operational, accent: 'text-emerald-700' },
+          { label: 'Limited Capacity', value: kpiSummary.limited, accent: 'text-amber-700' },
+          { label: 'Closed', value: kpiSummary.unavailable, accent: 'text-rose-700' },
+          { label: 'Accepting Cases', value: kpiSummary.eligible, accent: 'text-[#7c5ce0]' },
           { label: 'Restricted', value: kpiSummary.restricted, accent: 'text-pink-700' },
         ].map((kpi) => (
           <GlassPanel
@@ -291,7 +367,7 @@ export const HospitalNetworkPage: React.FC = () => {
                 key={h.profile.hospital_id}
                 maxTilt={5}
                 className="rounded-3xl p-5 cursor-pointer"
-                onClick={() => setSelected(h)}
+                onClick={() => openHospital(h)}
               >
                 <div className="flex items-start justify-between gap-2 mb-3">
                   <div className="min-w-0">
@@ -344,8 +420,8 @@ export const HospitalNetworkPage: React.FC = () => {
                 </div>
 
                 <div className="flex items-center justify-between text-xs text-[#6d5b80] pt-2 border-t border-purple-900/6">
-                  <span>Cap factor: {Math.round(h.dispatch_assessment.dispatch_capacity_factor * 100)}%</span>
-                  <span>+3h Surge: {h.forecast_t_plus_3h.advisory_surge_risk_indicator}</span>
+                  <span>Capacity available: {Math.round(h.dispatch_assessment.dispatch_capacity_factor * 100)}%</span>
+                  <span>Demand level: {friendlyStatus(h.forecast_t_plus_3h.advisory_surge_risk_indicator)}</span>
                 </div>
               </TiltGlassCard>
             );
@@ -421,17 +497,104 @@ export const HospitalNetworkPage: React.FC = () => {
 
                 <div className="rounded-2xl bg-purple-500/10 border border-purple-500/20 p-4">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-purple-800 mb-3">
-                    +3h ML Forecast (Advisory)
+                    Expected Demand (Next 3 Hours)
                   </h3>
                   <ul className="space-y-1.5 text-sm text-[#241931]">
-                    <li>Pred. Gen Occ: <strong>{selected.forecast_t_plus_3h.predicted_occupied_general_beds_rounded}</strong></li>
-                    <li>Pred. ICU Occ: <strong>{selected.forecast_t_plus_3h.predicted_occupied_icu_beds_rounded}</strong></li>
-                    <li>Pred. Arrivals (3h): <strong>{selected.forecast_t_plus_3h.predicted_emergency_arrivals_next_3h_rounded}</strong></li>
-                    <li>Surge risk: <strong>{selected.forecast_t_plus_3h.advisory_surge_risk_indicator}</strong></li>
+                    <li>Expected General Bed Usage: <strong>{selected.forecast_t_plus_3h.predicted_occupied_general_beds_rounded}</strong></li>
+                    <li>Expected ICU Bed Usage: <strong>{selected.forecast_t_plus_3h.predicted_occupied_icu_beds_rounded}</strong></li>
+                    <li>Expected Emergency Demand: <strong>{selected.forecast_t_plus_3h.predicted_emergency_arrivals_next_3h_rounded}</strong></li>
+                    <li>Demand Level: <strong>{friendlyStatus(selected.forecast_t_plus_3h.advisory_surge_risk_indicator)}</strong></li>
                   </ul>
                   <p className="text-[11px] text-purple-700 mt-3">
-                    Never treated as confirmed available capacity.
+                    Estimate only. Always confirm actual open beds before transfer.
                   </p>
+                </div>
+              </div>
+
+              {/* Update Hospital Status & Open Capacity */}
+              <div className="mt-5 rounded-2xl bg-white/75 border border-[#a78bfa]/30 p-4 space-y-3 text-xs">
+                <div className="font-bold uppercase tracking-wider text-[#5b3cc4]">
+                  Update Hospital Availability
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end">
+                  <div className="col-span-2 sm:col-span-1">
+                    <label className="block font-semibold text-[#4a3a5c] mb-1">Status</label>
+                    <select
+                      value={editStatus}
+                      onChange={(e) => setEditStatus(e.target.value as OperatingStatus)}
+                      className="w-full rounded-xl bg-white border border-purple-900/15 px-2.5 py-1.5"
+                    >
+                      <option value="Operational">Open</option>
+                      <option value="Temporarily Limited">Limited Capacity</option>
+                      <option value="Completely Unavailable">Closed</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#4a3a5c] mb-1">General Beds</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={selected.profile.general_bed_capacity}
+                      disabled={editStatus === 'Completely Unavailable'}
+                      value={editGen}
+                      onChange={(e) => setEditGen(e.target.value)}
+                      className="w-full rounded-xl bg-white border border-purple-900/15 px-2.5 py-1.5 disabled:opacity-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#4a3a5c] mb-1">ICU Beds</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={selected.profile.icu_bed_capacity}
+                      disabled={editStatus === 'Completely Unavailable'}
+                      value={editIcu}
+                      onChange={(e) => setEditIcu(e.target.value)}
+                      className="w-full rounded-xl bg-white border border-purple-900/15 px-2.5 py-1.5 disabled:opacity-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#4a3a5c] mb-1">Emergency</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={selected.profile.emergency_bed_capacity}
+                      disabled={editStatus === 'Completely Unavailable'}
+                      value={editEr}
+                      onChange={(e) => setEditEr(e.target.value)}
+                      className="w-full rounded-xl bg-white border border-purple-900/15 px-2.5 py-1.5 disabled:opacity-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#4a3a5c] mb-1">Ventilators</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={selected.profile.ventilator_capacity}
+                      disabled={editStatus === 'Completely Unavailable'}
+                      value={editVent}
+                      onChange={(e) => setEditVent(e.target.value)}
+                      className="w-full rounded-xl bg-white border border-purple-900/15 px-2.5 py-1.5 disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={saving || !backendHealth?.liveBackendConnected}
+                    onClick={() => void handleSaveHospital()}
+                    className="px-4 py-2 rounded-xl bg-[#a78bfa] hover:bg-[#9370f7] text-white font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    {saving ? 'Saving…' : 'Save Changes'}
+                  </button>
+                  {saveMsg && (
+                    <span className={`font-semibold ${saveMsg.ok ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {saveMsg.text}
+                    </span>
+                  )}
+                  {!backendHealth?.liveBackendConnected && (
+                    <span className="text-[#6d5b80]">Connect to save changes.</span>
+                  )}
                 </div>
               </div>
             </GlassPanel>

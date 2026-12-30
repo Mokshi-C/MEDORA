@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   Bot,
   CheckCircle2,
   Clock,
@@ -16,19 +17,87 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useData, type AgentStageState } from '../context/DataContext';
-import type { PatientDispatchPayload } from '../lib/api';
+import { friendlyError, friendlyEventMessage, friendlyStatus } from '../lib/labels';
+import { buildAuthenticatedWsUrl } from '../lib/auth';
+import {
+  getExecutionAgent,
+  getExecutionDetail,
+  getModelsStatus,
+  getRegisteredEmergency,
+  listExecutions,
+  postOrchestrateRegistered,
+  postRegisterEmergency,
+  WS_URL,
+  type AgentDetailRecord,
+  type BloodGroup,
+  type ModelsStatusResponse,
+  type OrchestrateResponse,
+  type PatientDispatchPayload,
+  type RegisteredEmergency,
+  type TimelineEvent,
+} from '../lib/api';
 import type { BedType, SeverityLevel, SpecialtyKey } from '../types/mediflow';
 import { GlassPanel, MagneticButton } from '../components/GlassEffects';
+import { AgentDetailDrawer } from '../components/AgentDetailDrawer';
+import { HumanApprovalDrawer, OrchestratorDrawer } from '../components/WorkflowApprovalDrawers';
 
-const STAGE_BADGE: Record<AgentStageState, string> = {
+const STAGE_TO_AGENT_ID: Record<string, string> = {
+  emergency: 'emergency_intelligence',
+  hospital: 'hospital_intelligence',
+  dispatch: 'intelligent_dispatch',
+  optimization: 'resource_optimization',
+  replanning: 'dynamic_replanning',
+};
+
+type CardDisplayState = AgentStageState | 'SKIPPED';
+
+const STAGE_LABEL: Record<CardDisplayState, string> = {
+  IDLE: 'Not Started',
+  RUNNING: 'In Progress',
+  COMPLETED: 'Completed',
+  SKIPPED: 'Skipped',
+  INTERRUPTED: 'Paused for Review',
+  ESCALATED: 'Waiting for Approval',
+  UNAVAILABLE: 'Needs Attention',
+  FAILED: 'Failed',
+};
+
+const FLOW_AGENTS = [
+  { key: 'emergency', agentId: 'emergency_intelligence', label: 'Emergency Assessment', kind: 'agent' as const },
+  { key: 'hospital', agentId: 'hospital_intelligence', label: 'Hospital Information', kind: 'agent' as const },
+  { key: 'dispatch', agentId: 'intelligent_dispatch', label: 'Recommended Hospital', kind: 'agent' as const },
+  { key: 'optimization', agentId: 'resource_optimization', label: 'Find Best Hospital', kind: 'agent' as const },
+  { key: 'replanning', agentId: 'dynamic_replanning', label: 'Find Another Hospital', kind: 'agent' as const },
+];
+
+const STAGE_BADGE: Record<CardDisplayState, string> = {
   IDLE: 'bg-slate-500/10 text-slate-600',
   RUNNING: 'bg-purple-500/15 text-purple-700',
   COMPLETED: 'bg-emerald-500/15 text-emerald-700',
+  SKIPPED: 'bg-amber-500/15 text-amber-800',
   INTERRUPTED: 'bg-[#a78bfa]/20 text-[#5b3cc4]',
   ESCALATED: 'bg-amber-500/15 text-amber-800',
   UNAVAILABLE: 'bg-rose-500/12 text-rose-700',
   FAILED: 'bg-rose-500/15 text-rose-700',
 };
+
+function rawStatusToCardState(raw?: string | null): CardDisplayState {
+  if (!raw) return 'IDLE';
+  const lower = raw.toLowerCase();
+  if (lower === 'completed' || lower === 'approved' || lower === 'approved_for_manual_dispatch') return 'COMPLETED';
+  if (lower === 'running' || lower === 'in_progress') return 'RUNNING';
+  if (lower === 'skipped') return 'SKIPPED';
+  if (lower === 'interrupted' || lower === 'awaiting_human_approval') return 'INTERRUPTED';
+  if (lower === 'escalated' || lower === 'escalated_external' || lower === 'rejected' || lower === 'rejected_by_human_reviewer') return 'ESCALATED';
+  if (lower === 'unavailable') return 'UNAVAILABLE';
+  if (lower === 'failed' || lower === 'cancelled') return 'FAILED';
+  return 'IDLE';
+}
+
+function formatUtcTime(iso?: string | null): string {
+  if (!iso) return '—';
+  return iso.length >= 19 ? `${iso.slice(11, 19)} UTC` : iso;
+}
 
 function makeFreshEmergencyId(): string {
   return `EMG-LIVE-${Math.floor(100 + Math.random() * 900)}`;
@@ -42,21 +111,339 @@ export const AgentActivityPage: React.FC = () => {
     liveInference,
     runLiveModelInference,
     lastAgentRun,
-    runLiveAgentPipeline,
+    applyOrchestrationResult,
     submitWorkflowApproval,
+    isAdminView,
+    refreshAll,
   } = useData();
 
   const [emergencyId, setEmergencyId] = useState<string>(() => lastAgentRun.payload?.emergency_id ?? makeFreshEmergencyId());
   const [patientId, setPatientId] = useState<string>(() => lastAgentRun.payload?.patient_id ?? 'DEMO-P101');
   const [clinicianId, setClinicianId] = useState<string>(() => lastAgentRun.payload?.confirmed_by_clinician_id ?? 'DR-CARD-01');
-  const [reviewerNote, setReviewerNote] = useState('Clinician reviewed real Phase 4 recommendation and Phase 6 LangGraph trace.');
+  const [reviewerNote, setReviewerNote] = useState('Reviewed recommended hospital and confirmed availability.');
   const [severity, setSeverity] = useState<SeverityLevel>(() => lastAgentRun.payload?.clinician_confirmed_severity ?? 'critical');
   const [specialty, setSpecialty] = useState<SpecialtyKey>(() => lastAgentRun.payload?.required_specialty ?? 'cardiology');
   const [bedType, setBedType] = useState<BedType>(() => lastAgentRun.payload?.required_bed_type ?? 'icu');
+  const [bloodGroup, setBloodGroup] = useState<BloodGroup>('unknown');
   const [requiresVentilator, setRequiresVentilator] = useState<boolean>(() => lastAgentRun.payload?.requires_ventilator ?? true);
+  const [requiresOxygen, setRequiresOxygen] = useState<boolean>(false);
   const [latitude, setLatitude] = useState<string>(() => (lastAgentRun.payload ? String(lastAgentRun.payload.latitude) : '13.0827'));
   const [longitude, setLongitude] = useState<string>(() => (lastAgentRun.payload ? String(lastAgentRun.payload.longitude) : '80.2707'));
+  const [registering, setRegistering] = useState(false);
+  const [regError, setRegError] = useState<string | null>(null);
+  const [orchError, setOrchError] = useState<string | null>(null);
+  const [registeredEmergency, setRegisteredEmergency] = useState<RegisteredEmergency | null>(null);
   const [predQuery, setPredQuery] = useState('');
+  const [wsConnected, setWsConnected] = useState(false);
+  const [wsEvents, setWsEvents] = useState<TimelineEvent[]>([]);
+  const [modelsInfo, setModelsInfo] = useState<ModelsStatusResponse | null>(null);
+  const [orchRunning, setOrchRunning] = useState(false);
+  const [orchExecId, setOrchExecId] = useState<string | null>(null);
+  const [orchExecMeta, setOrchExecMeta] = useState<{
+    status: string;
+    approval_status: string;
+    created_at_utc?: string;
+    updated_at_utc?: string | null;
+    completed_at_utc?: string | null;
+    total_duration_ms?: number | null;
+  } | null>(null);
+  const [backendAgentStatuses, setBackendAgentStatuses] = useState<Record<string, string>>({});
+  const [backendAgentRecords, setBackendAgentRecords] = useState<Record<string, AgentDetailRecord>>({});
+  const [execLoadError, setExecLoadError] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTitle, setDrawerTitle] = useState('');
+  const [drawerLoading, setDrawerLoading] = useState(false);
+  const [drawerError, setDrawerError] = useState<string | null>(null);
+  const [drawerRecord, setDrawerRecord] = useState<AgentDetailRecord | null>(null);
+  const [orchDrawerOpen, setOrchDrawerOpen] = useState(false);
+  const [approvalDrawerOpen, setApprovalDrawerOpen] = useState(false);
+
+  const hydrateFromFullExecution = (full: OrchestrateResponse, fallbackPayload?: PatientDispatchPayload) => {
+    setOrchExecId(full.execution_id);
+    setOrchExecMeta({
+      status: full.status,
+      approval_status: full.approval_status ?? 'pending',
+      created_at_utc: full.created_at_utc,
+      updated_at_utc: full.updated_at_utc,
+      completed_at_utc: full.completed_at_utc,
+      total_duration_ms: full.total_duration_ms,
+    });
+    setBackendAgentStatuses(full.agent_statuses ?? {});
+    if (full.agents && typeof full.agents === 'object') {
+      setBackendAgentRecords(full.agents);
+    }
+    if (Array.isArray(full.timeline) && full.timeline.length > 0) {
+      setWsEvents(full.timeline);
+    }
+    const resObj = (full.result ?? {}) as Record<string, unknown>;
+    const assessedPayload = (resObj.emergency_assessment as PatientDispatchPayload | undefined) ?? fallbackPayload;
+    if (assessedPayload) {
+      applyOrchestrationResult(full, assessedPayload);
+    }
+  };
+
+  const refreshLatestExecution = (signal?: AbortSignal) => {
+    setExecLoadError(null);
+    listExecutions(1, signal)
+      .then((res) => {
+        const latest = res.items?.[0];
+        if (!latest) {
+          setOrchExecId(null);
+          setOrchExecMeta(null);
+          setBackendAgentStatuses({});
+          setBackendAgentRecords({});
+          return null;
+        }
+        setOrchExecId(latest.execution_id);
+        setBackendAgentStatuses(latest.agent_statuses ?? {});
+        return getExecutionDetail(latest.execution_id, signal);
+      })
+      .then((full) => {
+        if (full) hydrateFromFullExecution(full);
+      })
+      .catch((err) => {
+        if (signal?.aborted) return;
+        setExecLoadError(err instanceof Error ? err.message : 'Unable to load latest workflow status.');
+      });
+  };
+
+  // Restore latest backend execution (FULL record) on page load / refresh so top tracker & all 7 cards match.
+  useEffect(() => {
+    if (!backendHealth?.liveBackendConnected) return;
+    const ctrl = new AbortController();
+    getModelsStatus(ctrl.signal)
+      .then(setModelsInfo)
+      .catch(() => {});
+    refreshLatestExecution(ctrl.signal);
+    return () => ctrl.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backendHealth?.liveBackendConnected]);
+
+  // Open side drawer and fetch actual standardized backend record for the clicked agent.
+  const openAgentDrawer = async (cardKey: string, title: string) => {
+    if (cardKey === 'orchestrator') {
+      setOrchDrawerOpen(true);
+      return;
+    }
+    if (cardKey === 'approval') {
+      setApprovalDrawerOpen(true);
+      return;
+    }
+
+    setDrawerOpen(true);
+    setDrawerTitle(title);
+    setDrawerError(null);
+    setDrawerRecord(null);
+
+    const agentId = STAGE_TO_AGENT_ID[cardKey];
+    if (!agentId) {
+      setDrawerLoading(false);
+      setDrawerRecord(null);
+      return;
+    }
+
+    if (!orchExecId) {
+      setDrawerLoading(false);
+      setDrawerRecord(null);
+      return;
+    }
+
+    setDrawerLoading(true);
+    try {
+      const rec = await getExecutionAgent(orchExecId, agentId);
+      setDrawerRecord(rec);
+    } catch (err) {
+      setDrawerError(err instanceof Error ? err.message : 'Failed to load agent execution details.');
+    } finally {
+      setDrawerLoading(false);
+    }
+  };
+
+  // Subscribe to real-time backend WebSocket execution stream (zero fake timers).
+  useEffect(() => {
+    if (!backendHealth?.liveBackendConnected) {
+      setWsConnected(false);
+      return;
+    }
+    let socket: WebSocket | null = null;
+    try {
+      socket = new WebSocket(buildAuthenticatedWsUrl(WS_URL));
+      socket.onopen = () => setWsConnected(true);
+      socket.onclose = () => setWsConnected(false);
+      socket.onerror = () => setWsConnected(false);
+      socket.onmessage = (msg) => {
+        try {
+          const evt = JSON.parse(msg.data as string) as TimelineEvent;
+          if (evt.event_type === 'connected') return;
+          if (evt.event_type === 'hospital_updated') {
+            void refreshAll();
+          }
+          if (
+            evt.event_type === 'approval_approve' ||
+            evt.event_type === 'approval_reject' ||
+            evt.event_type === 'approval_escalate' ||
+            evt.event_type === 'workflow_cancelled' ||
+            evt.event_type === 'replanning_completed' ||
+            evt.event_type === 'replanning_no_alternative' ||
+            evt.event_type === 'approval_required'
+          ) {
+            refreshLatestExecution();
+          }
+          setWsEvents((prev) => {
+            const key = `${evt.execution_id ?? ''}|${evt.timestamp_utc}|${evt.event_type}|${evt.message}`;
+            const exists = prev.some(
+              (p) => `${p.execution_id ?? ''}|${p.timestamp_utc}|${p.event_type}|${p.message}` === key
+            );
+            return exists ? prev : [...prev.slice(-49), evt];
+          });
+          if (evt.agent && evt.status) {
+            setBackendAgentStatuses((prev) => ({ ...prev, [evt.agent!]: evt.status! }));
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      };
+    } catch {
+      setWsConnected(false);
+    }
+    return () => {
+      socket?.close();
+    };
+  }, [backendHealth?.liveBackendConnected, refreshAll]);
+
+  const isCurrentEmergencyRegistered = Boolean(
+    registeredEmergency && registeredEmergency.emergency_id === emergencyId.trim()
+  );
+
+  const validateRegistrationInputs = (): string | null => {
+    const eid = emergencyId.trim();
+    const pid = patientId.trim();
+    const cid = clinicianId.trim();
+    const blocked = new Set(['llm', 'ai', 'agent', 'bot', 'gpt', 'chatgpt', 'gemini', 'claude', 'auto', 'system']);
+    if (!eid) return 'Emergency ID is required.';
+    if (!pid) return 'Patient ID is required.';
+    if (!cid) return 'Human Clinician ID is required.';
+    if (blocked.has(cid.toLowerCase())) {
+      return 'AI/LLM/automated actors cannot confirm severity. Enter a valid human clinician ID.';
+    }
+    const lat = Number(latitude);
+    const lon = Number(longitude);
+    if (!latitude.trim() || !Number.isFinite(lat) || lat < -90 || lat > 90) {
+      return 'Latitude must be a valid number between -90 and 90.';
+    }
+    if (!longitude.trim() || !Number.isFinite(lon) || lon < -180 || lon > 180) {
+      return 'Longitude must be a valid number between -180 and 180.';
+    }
+    return null;
+  };
+
+  const handleRunLiveAnalysis = async () => {
+    setRegError(null);
+    setOrchError(null);
+    const validationErr = validateRegistrationInputs();
+    if (validationErr) {
+      setRegError(validationErr);
+      return;
+    }
+    if (!backendHealth?.liveBackendConnected) {
+      setRegError(
+        isAdminView
+          ? 'FastAPI backend is offline. Start ai_engine_api.main on 127.0.0.1:8000 first.'
+          : 'Unable to load information. Please try again.'
+      );
+      return;
+    }
+    setRegistering(true);
+    try {
+      const payload = buildPayload();
+      const res = await postRegisterEmergency({
+        emergency_id: payload.emergency_id,
+        patient_id: payload.patient_id,
+        clinician_id: payload.confirmed_by_clinician_id,
+        severity: payload.clinician_confirmed_severity,
+        required_specialty: payload.required_specialty,
+        required_bed_type: payload.required_bed_type,
+        emergency_category: payload.emergency_category,
+        blood_group: bloodGroup,
+        latitude: payload.latitude,
+        longitude: payload.longitude,
+        requires_icu: payload.requires_icu,
+        requires_ventilator: payload.requires_ventilator,
+        requires_oxygen: requiresOxygen,
+        required_resources: {
+          requires_icu: payload.requires_icu,
+          requires_ventilator: payload.requires_ventilator,
+          requires_oxygen: requiresOxygen,
+          bed_type: payload.required_bed_type,
+          blood_group: bloodGroup,
+        },
+        request_timestamp_utc: payload.request_timestamp_utc,
+      });
+      if (!res.ok || !res.emergency) {
+        setRegisteredEmergency(null);
+        setRegError(
+          isAdminView
+            ? (res.error ?? `Emergency registration failed (HTTP ${res.status}).`)
+            : 'Emergency registration failed. Please check the entered details.'
+        );
+        return;
+      }
+      setRegisteredEmergency(res.emergency);
+    } catch (err) {
+      setRegisteredEmergency(null);
+      setRegError(
+        isAdminView
+          ? (err instanceof Error ? err.message : 'Emergency registration request failed.')
+          : 'Emergency registration failed.'
+      );
+    } finally {
+      setRegistering(false);
+    }
+  };
+
+  const handleRunOrchestratorWS = async () => {
+    setOrchError(null);
+    if (!registeredEmergency || registeredEmergency.emergency_id !== emergencyId.trim()) {
+      setOrchError('Please register this emergency first.');
+      return;
+    }
+    if (!backendHealth?.liveBackendConnected) {
+      setOrchError(
+        isAdminView
+          ? 'FastAPI backend is offline. Start ai_engine_api.main on 127.0.0.1:8000 first.'
+          : 'Unable to load information. Please try again.'
+      );
+      return;
+    }
+    setOrchRunning(true);
+    setWsEvents([]);
+    setOrchExecId(null);
+    setBackendAgentStatuses({});
+    setDrawerOpen(false);
+    try {
+      const res = await postOrchestrateRegistered(
+        registeredEmergency.emergency_id,
+        forecastTimestampUtc
+      );
+      // Hydrate top flow strip, all 7 cards, timestamps, recommendation panel, and approval state from ONE record.
+      hydrateFromFullExecution(res, registeredEmergency.patient_request);
+      // Refresh persisted emergency status from DB so UI shows latest backend status.
+      try {
+        const refreshed = await getRegisteredEmergency(registeredEmergency.emergency_id);
+        setRegisteredEmergency(refreshed);
+      } catch {
+        // Non-fatal status refresh error
+      }
+    } catch (err) {
+      setOrchError(
+        isAdminView
+          ? (err instanceof Error ? err.message : 'AI coordination orchestration failed.')
+          : 'Something went wrong. Please try again.'
+      );
+    } finally {
+      setOrchRunning(false);
+    }
+  };
 
   // Keep form fields synchronized whenever a newer pipeline run starts from any page (/allocation, /command-centre, etc.)
   useEffect(() => {
@@ -98,12 +485,6 @@ export const AgentActivityPage: React.FC = () => {
     request_timestamp_utc: forecastTimestampUtc,
   });
 
-  const handleRunLiveAnalysis = async () => {
-    const payload = buildPayload();
-    // Do NOT silently randomize emergencyId after submit — keep form and agent cards 100% consistent!
-    await runLiveAgentPipeline(payload);
-  };
-
   const {
     runSeq,
     running,
@@ -129,6 +510,39 @@ export const AgentActivityPage: React.FC = () => {
   const hap = wfData?.human_approval_payload;
   const advisoryRankings = hap?.advisory_phase4_rankings ?? [];
   const topHospitalId = rec?.recommended_hospital?.hospital_id ?? null;
+  const hasActiveExecution = Boolean(orchExecId || activeEmgId || wfData);
+
+  // SINGLE SOURCE OF TRUTH driving both the top progress strip and all 7 cards below.
+  const resolveCardState = (cardKey: string): CardDisplayState => {
+    if (running) {
+      return stageStates[cardKey] ?? 'RUNNING';
+    }
+    if (!hasActiveExecution) {
+      return 'IDLE';
+    }
+    const agentId = STAGE_TO_AGENT_ID[cardKey];
+    if (agentId) {
+      const backendSt = backendAgentStatuses[agentId];
+      if (backendSt) return rawStatusToCardState(backendSt);
+      return stageStates[cardKey] ?? 'IDLE';
+    }
+    if (cardKey === 'orchestrator') {
+      if (orchExecMeta?.status) return rawStatusToCardState(orchExecMeta.status);
+      return stageStates.orchestrator ?? 'IDLE';
+    }
+    if (cardKey === 'approval') {
+      const apprRaw = orchExecMeta?.approval_status?.toLowerCase();
+      if (apprRaw === 'approved') return 'COMPLETED';
+      if (apprRaw === 'rejected' || apprRaw === 'escalated_external') return 'ESCALATED';
+      if (apprRaw === 'cancelled') return 'FAILED';
+      if (orchExecMeta?.status?.toLowerCase() === 'awaiting_human_approval') return 'ESCALATED';
+      if (approveResp?.status === 'OK') {
+        return reviewerDecision === 'APPROVED' ? 'COMPLETED' : 'ESCALATED';
+      }
+      return stageStates.approval ?? 'IDLE';
+    }
+    return stageStates[cardKey] ?? 'IDLE';
+  };
 
   const predictionRows = useMemo(() => {
     const list = report?.hospitals ?? [];
@@ -152,90 +566,135 @@ export const AgentActivityPage: React.FC = () => {
     return q ? sorted.slice(0, 20) : sorted.slice(0, 10);
   }, [report, predQuery, topHospitalId]);
 
-  const stageCards = [
+  const stageCards: Array<{
+    key: string;
+    agentId?: string;
+    kind: 'agent' | 'workflow';
+    title: string;
+    icon: React.FC<{ className?: string }>;
+    badgeId: string | null;
+    lastRunAt: string | null;
+    detail: string;
+  }> = [
     {
       key: 'emergency',
-      title: '1. Emergency Intelligence Agent',
+      agentId: 'emergency_intelligence',
+      kind: 'agent',
+      title: '1. Emergency Assessment',
       icon: Siren,
-      badgeId: activeEmgId ? `EMG: ${activeEmgId}` : null,
+      badgeId: activeEmgId ? `Request: ${activeEmgId}` : null,
+      lastRunAt: backendAgentRecords.emergency_intelligence?.completed_at ?? orchExecMeta?.created_at_utc ?? null,
       detail: lastAgentRun.payload
-        ? `Validated ${lastAgentRun.payload.emergency_id} (${lastAgentRun.payload.clinician_confirmed_severity}, ${lastAgentRun.payload.required_specialty}, clinician: ${lastAgentRun.payload.confirmed_by_clinician_id}).`
-        : 'Validates PatientDispatchRequest, clinician-confirmed severity, coordinates, and rejects AI/LLM clinician IDs.',
+        ? `Reviewed ${lastAgentRun.payload.emergency_id} (${lastAgentRun.payload.clinician_confirmed_severity} urgency, ${lastAgentRun.payload.required_specialty.replace('_', ' ')}).`
+        : 'Checks patient details, urgency level, and required care.',
     },
     {
       key: 'hospital',
-      title: '2. Hospital Intelligence Agent',
+      agentId: 'hospital_intelligence',
+      kind: 'agent',
+      title: '2. Hospital Information',
       icon: Activity,
-      badgeId: activeEmgId ? `EMG: ${activeEmgId}` : null,
+      badgeId: activeEmgId ? `Request: ${activeEmgId}` : null,
+      lastRunAt: backendAgentRecords.hospital_intelligence?.completed_at ?? orchExecMeta?.completed_at_utc ?? null,
       detail:
         running
-          ? `Evaluating 50 hospitals for ${activeEmgId}…`
+          ? `Checking 50 hospitals for ${activeEmgId}…`
           : liveInference.source === 'LIVE_XGBOOST'
-            ? `Live XGBoost inference ran across ${liveInference.hospitalCount} hospitals in ${liveInference.durationMs} ms (3 models, 35 ordered features).`
-            : `Loaded ${report?.summary.total_hospitals ?? 50} hospitals (${report?.summary.operational_count ?? 38} Operational, ${report?.summary.temporarily_limited_count ?? 10} Limited, ${report?.summary.completely_unavailable_count ?? 2} Unavailable).`,
+            ? `Hospital forecasts updated for ${liveInference.hospitalCount} hospitals.`
+            : `${report?.summary.operational_count ?? 38} open · ${report?.summary.temporarily_limited_count ?? 10} limited · ${report?.summary.completely_unavailable_count ?? 2} closed.`,
     },
     {
       key: 'dispatch',
-      title: '3. Intelligent Dispatch Agent',
+      agentId: 'intelligent_dispatch',
+      kind: 'agent',
+      title: '3. Recommended Hospital',
       icon: GitBranch,
-      badgeId: rec ? `EMG: ${rec.emergency_id}` : activeEmgId ? `EMG: ${activeEmgId}` : null,
+      badgeId: rec ? `Request: ${rec.emergency_id}` : activeEmgId ? `Request: ${activeEmgId}` : null,
+      lastRunAt: backendAgentRecords.intelligent_dispatch?.completed_at ?? orchExecMeta?.completed_at_utc ?? null,
       detail: running
-        ? `Computing compatibility & Haversine ranking for ${activeEmgId}…`
+        ? `Finding matching hospitals for ${activeEmgId}…`
         : rec
-          ? `Status: ${rec.dispatch_status} · Top: ${rec.recommended_hospital?.hospital_id ?? 'None'} (${rec.recommended_hospital?.distance_km ?? '—'} km straight-line) · Rejected: ${rec.rejected_hospitals.length}`
-          : 'Hard medical compatibility check, Haversine straight-line distance, and explainable ranking.',
+          ? `Best match: ${rec.recommended_hospital?.hospital_id ?? 'None'} (${rec.recommended_hospital?.distance_km ?? '—'} km away) · ${rec.rejected_hospitals.length} unsuitable excluded.`
+          : 'Matches patient needs, open beds, and distance.',
     },
     {
       key: 'optimization',
-      title: '4. Resource Optimization Engine (OR-Tools CP-SAT)',
+      agentId: 'resource_optimization',
+      kind: 'agent',
+      title: '4. Find Best Hospital',
       icon: Cpu,
-      badgeId: optimizationId ? `OPT: ${optimizationId}` : null,
+      badgeId: isAdminView && optimizationId ? `Batch: ${optimizationId}` : null,
+      lastRunAt: backendAgentRecords.resource_optimization?.completed_at ?? orchExecMeta?.completed_at_utc ?? null,
       detail: running
-        ? `Running Phase 5 pipeline for ${optimizationId}…`
-        : batchResp
-          ? `Pipeline: ${(batchResp.data?.report as { pipeline_status?: string } | undefined)?.pipeline_status ?? batchResp.status}${backendHealth?.ortoolsAvailable ? '' : ' (Stages 1–4 passed; OR-Tools native DLL blocked on Windows WinError 127)'}`
-          : 'Shared-resource CP-SAT solver. Stages 1–4 run natively; Stage 5 requires Linux / Docker / Colab.',
+        ? `Checking beds and staff…`
+        : backendAgentRecords.resource_optimization?.error
+          ? (isAdminView ? backendAgentRecords.resource_optimization.error : 'Automatic assignment unavailable. Please review manually.')
+          : batchResp
+            ? backendHealth?.ortoolsAvailable
+              ? `Result: ${friendlyStatus((batchResp.data?.report as { pipeline_status?: string } | undefined)?.pipeline_status ?? batchResp.status)}`
+              : isAdminView
+                ? 'OR-Tools solver unavailable on Windows.'
+                : 'Automatic assignment unavailable. Please review manually.'
+            : 'Checks beds, ventilators, and staff so nothing is double-booked.',
     },
     {
       key: 'orchestrator',
-      title: '5. Multi-Agent Orchestrator (LangGraph)',
+      kind: 'workflow',
+      title: '5. Coordination Process',
       icon: Bot,
-      badgeId: workflowId ? `WF: ${workflowId}` : null,
+      badgeId: workflowId ? `${isAdminView ? 'Workflow' : 'Reference'}: ${workflowId}` : null,
+      lastRunAt: orchExecMeta?.updated_at_utc ?? orchExecMeta?.completed_at_utc ?? ranAtUtc ?? null,
       detail: running
-        ? `Executing LangGraph workflow ${workflowId}…`
-        : wfData
-          ? `Workflow ${wfData.workflow_id}: ${wfData.pipeline_status} · Interrupted: ${String(wfData.interrupted_for_human_approval)} · Advisory Rankings: ${advisoryRankings.length}`
+        ? 'Coordinating steps…'
+        : hasActiveExecution
+          ? `Status: ${friendlyStatus(orchExecMeta?.status ?? (wfData?.interrupted_for_human_approval ? 'awaiting_human_approval' : wfData?.pipeline_status ?? 'completed'))}.`
           : backendHealth?.langgraphAvailable
-            ? 'Compiled LangGraph StateGraph ready for live interrupt/resume on POST /api/v1/ai/workflows/start.'
-            : 'LangGraph unavailable.',
+            ? 'Ready to coordinate steps and wait for approval.'
+            : 'Manual review mode active.',
     },
     {
       key: 'approval',
-      title: '6. Human Approval Gate',
+      kind: 'workflow',
+      title: '6. Approval Required',
       icon: ShieldCheck,
-      badgeId: workflowId ? `WF: ${workflowId}` : null,
+      badgeId: workflowId ? `${isAdminView ? 'Workflow' : 'Reference'}: ${workflowId}` : null,
+      lastRunAt: orchExecMeta?.updated_at_utc ?? null,
       detail: running
-        ? `Awaiting pipeline results for ${activeEmgId}…`
-        : approveResp
-          ? `Resume status: ${approveResp.status} · Reviewer: ${reviewerDecision}. Automatic dispatch & bed reservation locked to FALSE.`
-          : `Reviewer decision: ${reviewerDecision}. Click Approve, Escalate External, or Reject below.`,
+        ? 'Waiting for results…'
+        : approveResp || (orchExecMeta?.approval_status && orchExecMeta.approval_status !== 'pending')
+          ? `Decision saved: ${friendlyStatus(orchExecMeta?.approval_status ?? reviewerDecision)}. Nothing is booked automatically.`
+          : hasActiveExecution
+            ? 'Waiting for staff approval before hospital assignment.'
+            : 'Staff must approve every recommendation.',
     },
     {
       key: 'replanning',
-      title: '7. Dynamic Replanning Agent',
+      agentId: 'dynamic_replanning',
+      kind: 'agent',
+      title: '7. Find Another Hospital',
       icon: RefreshCw,
-      badgeId: activeEmgId ? `EMG: ${activeEmgId}` : null,
-      detail: 'Monitors capacity/status shifts on the dedicated /replanning page without auto-transferring patients.',
+      badgeId: activeEmgId ? `Request: ${activeEmgId}` : null,
+      lastRunAt: backendAgentRecords.dynamic_replanning?.completed_at ?? null,
+      detail:
+        resolveCardState('replanning') === 'SKIPPED'
+          ? 'Skipped — no hospital closure, bed drop, or rejection occurred.'
+          : resolveCardState('replanning') === 'COMPLETED'
+            ? 'Alternative hospital evaluated and ready for review.'
+            : resolveCardState('replanning') === 'FAILED'
+              ? (backendAgentRecords.dynamic_replanning?.error ?? 'No suitable alternative hospital found.')
+              : 'Finds backup hospitals if beds run out or a hospital closes.',
     },
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-[#241931]">Live AI Agent Activity</h1>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#241931]">System Activity</h1>
           <p className="text-sm text-[#564666] mt-1">
-            Connected to <code>ai_engine_api.main</code> — real Phase 3 XGBoost, Phase 4 Dispatch, Phase 5 Stages 1–4, and Phase 6 LangGraph interrupt/resume.
+            {isAdminView
+              ? 'Admin View · Connected to ai_engine_api.main (XGBoost, Dispatch, OR-Tools, LangGraph).'
+              : 'Register an emergency, update hospital forecasts, and review recommended hospitals.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -246,7 +705,7 @@ export const AgentActivityPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-[#a78bfa] text-white hover:bg-[#9370f7] disabled:opacity-50 cursor-pointer transition shadow-[0_8px_18px_-8px_rgba(167,139,250,0.7)]"
           >
             {liveInference.running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-            Run Live XGBoost Inference (3 Models)
+            Update Hospital Forecasts
           </button>
           <span
             className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
@@ -256,8 +715,10 @@ export const AgentActivityPage: React.FC = () => {
             }`}
           >
             {backendHealth?.liveBackendConnected
-              ? `FastAPI Connected · OR-Tools: ${backendHealth.ortoolsAvailable ? 'ON' : 'WinError 127'} · LangGraph: ${backendHealth.langgraphAvailable ? 'ON' : 'OFF'}`
-              : 'FastAPI Offline — Start ai_engine_api.main'}
+              ? isAdminView
+                ? `FastAPI Connected · OR-Tools: ${backendHealth.ortoolsAvailable ? 'ON' : 'WinError 127'} · LangGraph: ${backendHealth.langgraphAvailable ? 'ON' : 'OFF'}`
+                : 'Connected'
+              : 'Unable to Connect'}
           </span>
         </div>
       </div>
@@ -265,7 +726,7 @@ export const AgentActivityPage: React.FC = () => {
       {liveInference.error && (
         <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-3 text-xs text-rose-800 bg-rose-500/10 border border-rose-400/30 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>Live XGBoost inference error: {liveInference.error}</span>
+          <span>{isAdminView ? `Forecast error: ${liveInference.error}` : 'Forecast Unavailable. Current bed counts are still shown.'}</span>
         </GlassPanel>
       )}
 
@@ -273,20 +734,24 @@ export const AgentActivityPage: React.FC = () => {
         <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-3 text-xs text-emerald-800 bg-emerald-500/10 border border-emerald-400/30 flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>
-            <strong>Verified Live Model Inference:</strong> All 3 XGBoost pipelines executed for <code>{liveInference.asOfTimestampUtc}</code> across {liveInference.hospitalCount} hospitals in <strong>{liveInference.durationMs} ms</strong>.
+            {isAdminView ? (
+              <><strong>Verified Live Model Inference:</strong> All 3 XGBoost pipelines executed for <code>{liveInference.asOfTimestampUtc}</code> across {liveInference.hospitalCount} hospitals in <strong>{liveInference.durationMs} ms</strong>.</>
+            ) : (
+              <><strong>Forecasts Updated:</strong> Expected bed usage and demand refreshed for {liveInference.hospitalCount} hospitals.</>
+            )}
           </span>
         </GlassPanel>
       )}
 
-      {/* Scenario Timestamp Picker — proves real XGBoost inference responds to changing time features */}
+      {/* Time Window Selector */}
       <GlassPanel variant="subtle" reflect={false} className="rounded-3xl p-4 space-y-2.5 border border-[#a78bfa]/25">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-bold uppercase tracking-wider text-[#6d5b80]">
-              Scenario Time (Changes XGBoost 3-Hour Forecasts)
+              Forecast Time Window
             </div>
             <p className="text-[11px] text-[#564666]">
-              The 3 trained XGBoost models predict hospital load from <strong>time, lag occupancy &amp; recent demand</strong>. Patient details change the <strong>Recommended Hospital</strong>; switching the time updates all <strong>50 hospital forecasts</strong>.
+              Choose a time to update expected bed usage and emergency demand for all 50 hospitals.
             </p>
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -323,32 +788,32 @@ export const AgentActivityPage: React.FC = () => {
           return (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
               <div className="rounded-2xl bg-emerald-500/8 border border-emerald-500/20 p-3">
-                <div className="text-[10px] font-bold uppercase text-emerald-800">Actual Free Beds ({focus.profile.hospital_id})</div>
+                <div className="text-[10px] font-bold uppercase text-emerald-800">Open Beds ({focus.profile.hospital_id})</div>
                 <div className="text-lg font-extrabold text-[#241931] mt-0.5">
                   {o.available_general_beds} Gen · {o.available_icu_beds} ICU
                 </div>
-                <div className="text-[10px] text-[#564666]">Observed beds currently open for patients.</div>
+                <div className="text-[10px] text-[#564666]">Currently open for patients.</div>
               </div>
               <div className="rounded-2xl bg-[#a78bfa]/10 border border-[#a78bfa]/25 p-3">
-                <div className="text-[10px] font-bold uppercase text-[#5b3cc4]">Predicted Gen Occupied (+3h)</div>
+                <div className="text-[10px] font-bold uppercase text-[#5b3cc4]">Expected General Bed Usage</div>
                 <div className="text-lg font-extrabold text-[#241931] mt-0.5">
-                  {f.predicted_occupied_general_beds_raw.toFixed(1)} beds
+                  {f.predicted_occupied_general_beds_raw.toFixed(0)} beds
                 </div>
-                <div className="text-[10px] text-[#564666]">Advisory forecast — not confirmed free beds.</div>
+                <div className="text-[10px] text-[#564666]">Estimate for 3 hours ahead.</div>
               </div>
               <div className="rounded-2xl bg-[#a78bfa]/10 border border-[#a78bfa]/25 p-3">
-                <div className="text-[10px] font-bold uppercase text-[#5b3cc4]">Predicted ICU Occupied (+3h)</div>
+                <div className="text-[10px] font-bold uppercase text-[#5b3cc4]">Expected ICU Bed Usage</div>
                 <div className="text-lg font-extrabold text-[#241931] mt-0.5">
-                  {f.predicted_occupied_icu_beds_raw.toFixed(1)} ICU
+                  {f.predicted_occupied_icu_beds_raw.toFixed(0)} ICU
                 </div>
-                <div className="text-[10px] text-[#564666]">Advisory trend based on recent ICU usage.</div>
+                <div className="text-[10px] text-[#564666]">Estimate for 3 hours ahead.</div>
               </div>
               <div className="rounded-2xl bg-pink-500/8 border border-pink-400/25 p-3">
-                <div className="text-[10px] font-bold uppercase text-pink-700">Expected ER Arrivals (Next 3h)</div>
+                <div className="text-[10px] font-bold uppercase text-pink-700">Expected Emergency Demand</div>
                 <div className="text-lg font-extrabold text-[#241931] mt-0.5">
-                  ~{f.predicted_emergency_arrivals_next_3h_raw.toFixed(1)} patients
+                  ~{f.predicted_emergency_arrivals_next_3h_raw.toFixed(0)} patients
                 </div>
-                <div className="text-[10px] text-[#564666]">Surge risk indicator: <strong>{f.advisory_surge_risk_indicator}</strong>.</div>
+                <div className="text-[10px] text-[#564666]">Demand level: <strong>{friendlyStatus(f.advisory_surge_risk_indicator)}</strong>.</div>
               </div>
             </div>
           );
@@ -407,6 +872,20 @@ export const AgentActivityPage: React.FC = () => {
               <option value="general">General</option>
             </select>
           </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#4a3a5c] mb-1">Blood Group</label>
+            <select value={bloodGroup} onChange={(e) => setBloodGroup(e.target.value as BloodGroup)} className="w-full rounded-xl bg-white/80 border border-white/95 px-3 py-2">
+              <option value="unknown">Unknown / Not Specified</option>
+              <option value="A+">A+</option>
+              <option value="A-">A-</option>
+              <option value="B+">B+</option>
+              <option value="B-">B-</option>
+              <option value="AB+">AB+</option>
+              <option value="AB-">AB-</option>
+              <option value="O+">O+</option>
+              <option value="O-">O-</option>
+            </select>
+          </div>
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="block text-xs font-semibold text-[#4a3a5c] mb-1">Lat</label>
@@ -417,21 +896,74 @@ export const AgentActivityPage: React.FC = () => {
               <input value={longitude} onChange={(e) => setLongitude(e.target.value)} className="w-full rounded-xl bg-white/80 border border-white/95 px-2.5 py-2" />
             </div>
           </div>
-          <div className="flex flex-col justify-end gap-2">
-            <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#4a3a5c]">
-              <input type="checkbox" checked={requiresVentilator} onChange={(e) => setRequiresVentilator(e.target.checked)} className="accent-[#a78bfa]" />
-              Requires Ventilator
-            </label>
-            <MagneticButton variant="primary" onClick={() => void handleRunLiveAnalysis()} disabled={running}>
-              {running ? <Loader2 className="w-4 h-4 animate-spin" /> : <Siren className="w-4 h-4" />}
-              Submit Emergency to AI Engine
-            </MagneticButton>
+          <div className="flex flex-col justify-end gap-2 lg:col-span-4 sm:flex-row sm:items-center sm:justify-between pt-1">
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#4a3a5c]">
+                <input type="checkbox" checked={requiresVentilator} onChange={(e) => setRequiresVentilator(e.target.checked)} className="accent-[#a78bfa]" />
+                Requires Ventilator
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#4a3a5c]">
+                <input type="checkbox" checked={requiresOxygen} onChange={(e) => setRequiresOxygen(e.target.checked)} className="accent-[#a78bfa]" />
+                Requires Oxygen
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <MagneticButton variant="primary" onClick={() => void handleRunLiveAnalysis()} disabled={registering || running || orchRunning}>
+                {registering ? <Loader2 className="w-4 h-4 animate-spin" /> : <Siren className="w-4 h-4" />}
+                Register Emergency
+              </MagneticButton>
+              <button
+                type="button"
+                disabled={registering || running || orchRunning || !backendHealth?.liveBackendConnected || !isCurrentEmergencyRegistered}
+                title={
+                  isCurrentEmergencyRegistered
+                    ? 'Start checking hospitals for this emergency'
+                    : 'Register the emergency first'
+                }
+                onClick={() => void handleRunOrchestratorWS()}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white/85 border border-[#a78bfa]/50 text-xs font-semibold text-[#5b3cc4] hover:bg-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {orchRunning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bot className="w-3.5 h-3.5" />}
+                Find a Hospital
+              </button>
+            </div>
           </div>
         </div>
 
+        {isCurrentEmergencyRegistered && registeredEmergency && (
+          <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3.5 py-2.5 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
+              <span>
+                Registered <code>{registeredEmergency.emergency_id}</code> · Status:{' '}
+                <strong>{registeredEmergency.status.replace(/_/g, ' ')}</strong> · Patient:{' '}
+                <code>{registeredEmergency.patient_id}</code> · Blood Group:{' '}
+                <strong>{registeredEmergency.blood_group ?? 'unknown'}</strong>
+                {registeredEmergency.requires_oxygen ? ' · Oxygen: Yes' : ''}
+              </span>
+            </div>
+            <span className="text-[11px] text-emerald-800">
+              {registeredEmergency.registered_at_utc}
+            </span>
+          </div>
+        )}
+
+        {!isCurrentEmergencyRegistered && emergencyId.trim() && (
+          <div className="rounded-xl bg-purple-500/8 border border-purple-400/25 px-3 py-2 text-[11px] text-[#4a3a5c]">
+            Click <strong>Register Emergency</strong> to save <code>{emergencyId.trim()}</code> before clicking <strong>Find a Hospital</strong>.
+          </div>
+        )}
+
+        {(regError || orchError) && (
+          <div className="rounded-2xl bg-rose-500/10 border border-rose-400/30 p-3.5 text-xs text-rose-800 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{isAdminView ? (regError ?? orchError) : friendlyError(regError ?? orchError)}</span>
+          </div>
+        )}
+
         {formDiffersFromActiveRun && (
           <div className="rounded-xl bg-amber-500/10 border border-amber-400/30 px-3 py-2 text-[11px] text-amber-900">
-            <strong>Pending Submission:</strong> Form input is set to <code>{emergencyId}</code>. Agent cards below currently show the last executed run (<code>{activeEmgId}</code>) until you click <strong>Submit Emergency to AI Engine</strong>.
+            <strong>Pending Submission:</strong> Form input is set to <code>{emergencyId}</code>. Agent cards below currently show the last executed run (<code>{activeEmgId}</code>) until you register and coordinate <code>{emergencyId}</code>.
           </div>
         )}
 
@@ -448,10 +980,10 @@ export const AgentActivityPage: React.FC = () => {
         <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-3 text-xs space-y-2 border border-[#a78bfa]/30">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-3 text-[#241931]">
-              <span><strong>Run #{runSeq}</strong></span>
+              <span><strong>Case #{runSeq}</strong></span>
               <span>Emergency ID: <code className="px-1.5 py-0.5 rounded bg-white/80 font-bold">{activeEmgId}</code></span>
-              <span>Workflow ID: <code className="px-1.5 py-0.5 rounded bg-white/80 font-bold">{workflowId}</code></span>
-              <span>Optimization ID: <code className="px-1.5 py-0.5 rounded bg-white/80 font-bold">{optimizationId}</code></span>
+              <span>{isAdminView ? 'Workflow ID' : 'Reference Number'}: <code className="px-1.5 py-0.5 rounded bg-white/80 font-bold">{workflowId}</code></span>
+              {isAdminView && <span>Optimization ID: <code className="px-1.5 py-0.5 rounded bg-white/80 font-bold">{optimizationId}</code></span>}
             </div>
             <div className="inline-flex items-center gap-1.5 text-[11px] text-[#6d5b80]">
               <Clock className="w-3.5 h-3.5" />
@@ -482,27 +1014,127 @@ export const AgentActivityPage: React.FC = () => {
         </GlassPanel>
       )}
 
-      {/* 7-Stage Execution Timeline */}
-      <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
-        {stageCards.map((st) => (
-          <GlassPanel key={st.key} variant="strong" reflect={false} className="rounded-3xl p-5">
-            <div className="flex items-center justify-between gap-2 mb-2.5">
-              <div className="w-9 h-9 rounded-2xl bg-[#a78bfa]/15 text-[#7c5cd6] flex items-center justify-center">
-                <st.icon className="w-5 h-5" />
-              </div>
-              <span className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full ${STAGE_BADGE[stageStates[st.key]]}`}>
-                {stageStates[st.key]}
-              </span>
-            </div>
-            <div className="text-sm font-bold text-[#241931]">{st.title}</div>
-            {st.badgeId && (
-              <div className="text-[10px] font-mono text-[#7c5ce0] mt-0.5 truncate" title={st.badgeId}>
-                {st.badgeId}
-              </div>
-            )}
-            <p className="text-xs text-[#564666] leading-relaxed mt-1.5">{st.detail}</p>
-          </GlassPanel>
-        ))}
+      {/* Interactive Activity Flow Strip (Unified Source of Truth) */}
+      <GlassPanel variant="subtle" reflect={false} className="rounded-3xl p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#6d5b80]">
+            {isAdminView ? 'Agent Execution Flow (Synced with cards below · click to inspect)' : 'Coordination Steps (Click any step to view details)'}
+          </div>
+          {orchExecId && (
+            <span className="text-[11px] font-mono font-semibold text-[#5b3cc4] bg-white/80 px-2.5 py-0.5 rounded-full border border-white/95">
+              {isAdminView ? `Execution: ${orchExecId}` : `Ref: ${orchExecId}`}
+            </span>
+          )}
+        </div>
+        {execLoadError && (
+          <div className="rounded-xl bg-amber-500/10 border border-amber-400/30 px-3 py-2 text-xs text-amber-900">
+            {isAdminView ? execLoadError : 'Sign in to load live coordination history.'}
+          </div>
+        )}
+        {!hasActiveExecution && !execLoadError && (
+          <div className="rounded-xl bg-white/65 border border-white/90 px-3 py-2 text-xs text-[#564666]">
+            No active workflow yet. Register an emergency and click <strong>Find a Hospital</strong> to start coordination.
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {FLOW_AGENTS.map((node, idx) => {
+            const cState = resolveCardState(node.key);
+            return (
+              <React.Fragment key={node.agentId}>
+                <button
+                  type="button"
+                  onClick={() => void openAgentDrawer(node.key, node.label)}
+                  className={`px-3 py-1.5 rounded-2xl border text-xs font-semibold cursor-pointer hover:brightness-95 transition border-white/80 ${STAGE_BADGE[cState]}`}
+                >
+                  {node.label}{' '}
+                  <span className="ml-1 text-[10px] opacity-85">({STAGE_LABEL[cState]})</span>
+                </button>
+                {idx < FLOW_AGENTS.length - 1 && (
+                  <ArrowRight className="w-3.5 h-3.5 text-[#a78bfa] shrink-0" aria-hidden="true" />
+                )}
+              </React.Fragment>
+            );
+          })}
+        </div>
+      </GlassPanel>
+
+      {/* 7-Stage Clickable Cards (5 Agent Steps + 2 Workflow Gates) */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="text-xs font-bold uppercase tracking-wider text-[#6d5b80]">
+            {isAdminView ? 'AI Agents (5) & Workflow Gates (2)' : 'Hospital Checks & Approvals'}
+          </div>
+          <div className="flex items-center gap-2 text-[10px] font-semibold">
+            <span className="px-2 py-0.5 rounded-full bg-purple-500/12 text-[#5b3cc4]">Agent Step</span>
+            <span className="px-2 py-0.5 rounded-full bg-pink-500/12 text-pink-700">Workflow Gate</span>
+          </div>
+        </div>
+        <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4 pb-6">
+          {stageCards.map((st) => {
+            const cState = resolveCardState(st.key);
+            const isGate = st.kind === 'workflow';
+            return (
+              <GlassPanel
+                key={st.key}
+                variant="strong"
+                reflect={false}
+                role="button"
+                tabIndex={0}
+                onClick={() => void openAgentDrawer(st.key, st.title)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    void openAgentDrawer(st.key, st.title);
+                  }
+                }}
+                className={`rounded-3xl p-5 cursor-pointer hover:border-[#a78bfa]/60 hover:shadow-[0_18px_40px_-14px_rgba(167,139,250,0.45)] transition outline-none focus-visible:ring-2 focus-visible:ring-[#a78bfa] ${
+                  isGate ? 'border-pink-400/30 bg-gradient-to-br from-white/75 to-pink-50/45' : ''
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <div className="flex items-center gap-2">
+                    <div
+                      className={`w-9 h-9 rounded-2xl flex items-center justify-center ${
+                        isGate ? 'bg-pink-500/15 text-pink-700' : 'bg-[#a78bfa]/15 text-[#7c5cd6]'
+                      }`}
+                    >
+                      <st.icon className="w-5 h-5" />
+                    </div>
+                    <span
+                      className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                        isGate ? 'bg-pink-500/12 text-pink-700' : 'bg-purple-500/10 text-[#5b3cc4]'
+                      }`}
+                    >
+                      {isGate ? 'Workflow Gate' : 'Agent Step'}
+                    </span>
+                  </div>
+                  <span className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full shrink-0 ${STAGE_BADGE[cState]}`}>
+                    {STAGE_LABEL[cState]}
+                  </span>
+                </div>
+                <div className="text-sm font-bold text-[#241931]">{st.title}</div>
+                {isAdminView && st.agentId && (
+                  <div className="text-[10px] font-mono text-[#7a688d] mt-0.5">{st.agentId}</div>
+                )}
+                {st.badgeId && (
+                  <div className="text-[10px] font-mono text-[#7c5ce0] mt-0.5 truncate" title={st.badgeId}>
+                    {st.badgeId}
+                  </div>
+                )}
+                <p className="text-xs text-[#564666] leading-relaxed mt-1.5">{st.detail}</p>
+                <div className="mt-3 pt-2.5 border-t border-purple-900/8 flex items-center justify-between gap-2">
+                  <span className="text-[10px] text-[#7a688d] inline-flex items-center gap-1">
+                    <Clock className="w-3 h-3" />
+                    {st.lastRunAt ? formatUtcTime(st.lastRunAt) : 'Not run yet'}
+                  </span>
+                  <span className="text-[11px] font-semibold text-[#7c5ce0] inline-flex items-center gap-1">
+                    View details <ArrowRight className="w-3 h-3" />
+                  </span>
+                </div>
+              </GlassPanel>
+            );
+          })}
+        </div>
       </div>
 
       {/* Real Recommendation Output + LangGraph Human Approval Resume Controls */}
@@ -511,7 +1143,7 @@ export const AgentActivityPage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-lg font-bold text-[#241931]">
-                [{rec?.emergency_id ?? activeEmgId}] Real Phase 4 Recommendation: {rec?.recommended_hospital?.hospital_id ?? 'NO_SUITABLE_HOSPITAL'}
+                Recommended Hospital for {rec?.emergency_id ?? activeEmgId}: {rec?.recommended_hospital?.hospital_id ?? 'No Matching Hospital'}
               </h2>
               <p className="text-xs text-[#564666] mt-0.5">
                 {rec?.recommendation_explanation ?? wfData?.human_approval_payload?.instructions}
@@ -533,10 +1165,12 @@ export const AgentActivityPage: React.FC = () => {
                     disabled={!canApprove}
                     title={
                       decisionFinalized
-                        ? 'Workflow already finalized with a human decision.'
+                        ? 'Decision already saved for this request.'
                         : canApprove
-                          ? 'Approve assignable CP-SAT proposal(s) and resume LangGraph'
-                          : 'Disabled: 0 assignable CP-SAT proposals (OR-Tools blocked on Windows WinError 127; use Reject or Escalate External locally, or run in Docker/Linux).'
+                          ? 'Approve this recommended hospital'
+                          : isAdminView
+                            ? 'Disabled: 0 assignable CP-SAT proposals (OR-Tools blocked on Windows WinError 127; use Reject or Escalate External locally, or run in Docker/Linux).'
+                            : 'Automatic approval is unavailable right now. Please reject or escalate for manual review.'
                     }
                     onClick={() =>
                       void submitWorkflowApproval('APPROVED', clinicianId, reviewerNote, assignableIds)
@@ -561,7 +1195,7 @@ export const AgentActivityPage: React.FC = () => {
                     onClick={() => void submitWorkflowApproval('REJECTED', clinicianId, reviewerNote, [])}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-500/15 text-rose-700 text-xs font-semibold hover:bg-rose-500/25 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                   >
-                    <XCircle className="w-4 h-4" /> Reject (Resume LangGraph)
+                    <XCircle className="w-4 h-4" /> Reject
                   </button>
                 </div>
               );
@@ -571,7 +1205,7 @@ export const AgentActivityPage: React.FC = () => {
           {workflowId && (
             <div>
               <label className="block text-[11px] font-semibold text-[#6d5b80] mb-1">
-                Human Reviewer Note (required by Phase 6 LangGraph guard)
+                Reviewer Note
               </label>
               <input
                 value={reviewerNote}
@@ -586,10 +1220,10 @@ export const AgentActivityPage: React.FC = () => {
             <div className="rounded-2xl bg-white/70 border border-white/90 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-[#6d5b80]">
-                  Phase 4 Dispatch Rankings &amp; Hospital Eligibility ({rec.emergency_id})
+                  Matching Hospitals ({rec.emergency_id})
                 </h3>
                 <span className="text-[11px] text-[#564666]">
-                  Compatible shown: <strong>{(rec.recommended_hospital ? 1 : 0) + rec.alternative_hospitals.length}</strong> · Rejected: <strong>{rec.rejected_hospitals.length}</strong>
+                  Suitable: <strong>{(rec.recommended_hospital ? 1 : 0) + rec.alternative_hospitals.length}</strong> · Not Suitable: <strong>{rec.rejected_hospitals.length}</strong>
                 </span>
               </div>
               <div className="overflow-x-auto">
@@ -597,10 +1231,10 @@ export const AgentActivityPage: React.FC = () => {
                   <thead>
                     <tr className="border-b border-purple-900/10 text-[#6d5b80]">
                       <th className="py-1.5 pr-3">Rank</th>
-                      <th className="py-1.5 pr-3">Hospital ID</th>
-                      <th className="py-1.5 pr-3">Compatibility</th>
-                      <th className="py-1.5 pr-3">Distance (Haversine)</th>
-                      <th className="py-1.5">Total Score</th>
+                      <th className="py-1.5 pr-3">Hospital</th>
+                      <th className="py-1.5 pr-3">Match</th>
+                      <th className="py-1.5 pr-3">Distance</th>
+                      <th className="py-1.5">Score</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-purple-900/6 text-[#241931]">
@@ -609,7 +1243,7 @@ export const AgentActivityPage: React.FC = () => {
                         <tr key={cand.hospital_id}>
                           <td className="py-1.5 pr-3 font-bold">#{cand.rank}</td>
                           <td className="py-1.5 pr-3 font-semibold">{cand.hospital_id}</td>
-                          <td className="py-1.5 pr-3">{cand.compatibility_status}</td>
+                          <td className="py-1.5 pr-3">{friendlyStatus(cand.compatibility_status)}</td>
                           <td className="py-1.5 pr-3">{cand.distance_km} km</td>
                           <td className="py-1.5">{cand.total_score}</td>
                         </tr>
@@ -628,8 +1262,8 @@ export const AgentActivityPage: React.FC = () => {
             </div>
           )}
 
-          {/* Real Optimization Assignments, Conflicts, Unassigned & Escalations */}
-          {batchResp?.data?.report && (() => {
+          {/* Allocation Details — simplified in Staff View, full diagnostics in Admin View */}
+          {batchResp?.data?.report && isAdminView && (() => {
             const br = batchResp.data.report as {
               pipeline_status?: string;
               optimization_result?: {
@@ -780,46 +1414,149 @@ export const AgentActivityPage: React.FC = () => {
 
           {approveResp && (
             <div className="rounded-2xl bg-[#a78bfa]/10 border border-[#a78bfa]/30 p-3.5 text-xs text-[#3c2c4f]">
-              <strong>LangGraph Resume Response ({workflowId}):</strong> HTTP envelope status <code>{approveResp.status}</code>
-              {approveResp.error ? ` — ${approveResp.error.message}` : ` — Final status: ${approveResp.data?.pipeline_status}`}
+              {isAdminView ? (
+                <><strong>LangGraph Resume Response ({workflowId}):</strong> HTTP envelope status <code>{approveResp.status}</code>{approveResp.error ? ` — ${approveResp.error.message}` : ` — Final status: ${approveResp.data?.pipeline_status}`}</>
+              ) : (
+                <><strong>Request Updated:</strong> {approveResp.error ? friendlyError(approveResp.error.message) : friendlyStatus(approveResp.data?.pipeline_status)}</>
+              )}
             </div>
           )}
 
-          <div className="grid md:grid-cols-2 gap-3">
-            {workflowResp && (
-              <details className="rounded-2xl bg-white/60 border border-white/85 p-3.5 text-xs">
-                <summary className="font-semibold text-[#4a3a5c] cursor-pointer">
-                  Inspect Real Phase 6 LangGraph Response (JSON)
-                </summary>
-                <pre className="mt-2 max-h-64 overflow-auto text-[11px] text-[#3c2c4f]">
-                  {JSON.stringify(workflowResp, null, 2)}
-                </pre>
-              </details>
-            )}
-            {batchResp && (
-              <details className="rounded-2xl bg-white/60 border border-white/85 p-3.5 text-xs">
-                <summary className="font-semibold text-[#4a3a5c] cursor-pointer">
-                  Inspect Real Phase 5 Optimization API Response (JSON)
-                </summary>
-                <pre className="mt-2 max-h-64 overflow-auto text-[11px] text-[#3c2c4f]">
-                  {JSON.stringify(batchResp, null, 2)}
-                </pre>
-              </details>
-            )}
-          </div>
+          {isAdminView && (
+            <div className="grid md:grid-cols-2 gap-3">
+              {workflowResp && (
+                <details className="rounded-2xl bg-white/60 border border-white/85 p-3.5 text-xs">
+                  <summary className="font-semibold text-[#4a3a5c] cursor-pointer">
+                    Inspect Real Phase 6 LangGraph Response (JSON)
+                  </summary>
+                  <pre className="mt-2 max-h-64 overflow-auto text-[11px] text-[#3c2c4f]">
+                    {JSON.stringify(workflowResp, null, 2)}
+                  </pre>
+                </details>
+              )}
+              {batchResp && (
+                <details className="rounded-2xl bg-white/60 border border-white/85 p-3.5 text-xs">
+                  <summary className="font-semibold text-[#4a3a5c] cursor-pointer">
+                    Inspect Real Phase 5 Optimization API Response (JSON)
+                  </summary>
+                  <pre className="mt-2 max-h-64 overflow-auto text-[11px] text-[#3c2c4f]">
+                    {JSON.stringify(batchResp, null, 2)}
+                  </pre>
+                </details>
+              )}
+            </div>
+          )}
         </GlassPanel>
       )}
 
-      {/* Hospital-wise Real Model Predictions vs. Observed Resources */}
+      {/* Live Updates Timeline & Forecast Status */}
+      <div className="grid lg:grid-cols-12 gap-4">
+        <GlassPanel variant="strong" reflect={false} className="lg:col-span-7 rounded-3xl p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-sm font-bold text-[#241931]">
+              {isAdminView ? `Real-Time Agent Execution Timeline ${orchExecId ? `(${orchExecId})` : ''}` : `Recent Updates ${orchExecId ? `(${orchExecId})` : ''}`}
+            </div>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                wsConnected ? 'bg-emerald-500/15 text-emerald-700' : 'bg-slate-500/12 text-slate-600'
+              }`}
+            >
+              {wsConnected ? 'Live Updates On' : 'Live Updates Off'}
+            </span>
+          </div>
+          {wsEvents.length === 0 ? (
+            <p className="text-xs text-[#6d5b80]">
+              Register an emergency and click <strong>Find a Hospital</strong> to see live progress here.
+            </p>
+          ) : (
+            <ol className="space-y-1.5 max-h-56 overflow-y-auto text-xs pr-1">
+              {wsEvents.map((ev, i) => (
+                <li
+                  key={`${ev.timestamp_utc}-${i}`}
+                  className="rounded-xl bg-white/70 border border-white/90 px-3 py-2 flex items-start justify-between gap-3"
+                >
+                  <div>
+                    <code className="text-[11px] font-bold text-[#5b3cc4]">
+                      {ev.timestamp_utc.slice(11, 19)} UTC
+                    </code>{' '}
+                    — <span className="text-[#241931]">{friendlyEventMessage(ev.message, isAdminView)}</span>
+                  </div>
+                  {ev.status && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-500/10 text-purple-800 shrink-0">
+                      {friendlyStatus(ev.status)}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+        </GlassPanel>
+
+        <GlassPanel variant="strong" reflect={false} className="lg:col-span-5 rounded-3xl p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-sm font-bold text-[#241931]">
+              {isAdminView ? 'Startup ML Model Registry' : 'Forecast Services'}
+            </div>
+            <span className="text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700">
+              {modelsInfo?.status ? friendlyStatus(modelsInfo.status) : 'Loading'}
+            </span>
+          </div>
+          {modelsInfo ? (
+            <div className="space-y-2 text-xs">
+              {isAdminView && (
+                <div className="text-[11px] text-[#6d5b80]">
+                  Loaded once at startup in <strong>{modelsInfo.startup_load_duration_ms} ms</strong> ·{' '}
+                  <strong>{modelsInfo.expected_feature_count}</strong> ordered features (synthetic only)
+                </div>
+              )}
+              {modelsInfo.models.map((m) => (
+                <div
+                  key={m.model_name}
+                  className="rounded-xl bg-white/70 border border-white/90 px-3 py-2"
+                >
+                  <div className="flex justify-between font-semibold text-[#241931]">
+                    <span>
+                      {isAdminView
+                        ? ((m as { display_name?: string }).display_name ?? m.model_name)
+                        : m.model_name === 'general_beds'
+                          ? 'Expected General Bed Usage'
+                          : m.model_name === 'icu_beds'
+                            ? 'Expected ICU Bed Usage'
+                            : 'Expected Emergency Demand'}
+                    </span>
+                    <span className={m.loaded ? 'text-emerald-700' : 'text-rose-700'}>
+                      {m.loaded ? 'Ready' : 'Forecast Unavailable'}
+                    </span>
+                  </div>
+                  {isAdminView && m.historical_synthetic_metrics && (
+                    <div className="text-[10px] text-[#564666] mt-0.5">
+                      Historical test MAE: {m.historical_synthetic_metrics.mae?.toFixed(3)} · RMSE:{' '}
+                      {m.historical_synthetic_metrics.rmse?.toFixed(3)} · R²:{' '}
+                      {m.historical_synthetic_metrics.r2?.toFixed(5)}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-[#6d5b80]">Unable to connect to forecast services right now.</p>
+          )}
+        </GlassPanel>
+      </div>
+
+      {/* Hospital-wise Forecasts vs. Open Beds */}
       <GlassPanel variant="strong" reflect={false} className="rounded-3xl p-6 space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-[#241931]">
-              Hospital-Wise XGBoost Predictions vs. Observed Resources
+              {isAdminView ? 'Hospital-Wise XGBoost Predictions vs. Observed Resources' : 'Hospital Beds & Expected Demand'}
             </h2>
             <p className="text-xs text-[#564666] mt-0.5">
-              Source: <strong>{liveInference.source === 'LIVE_XGBOOST' ? `LIVE XGBoost Inference (${liveInference.durationMs} ms)` : 'FastAPI Verified Snapshot'}</strong> ·
-              Forecasts (+3h horizon) are strictly advisory and <strong>never</strong> used as confirmed available capacity.
+              {isAdminView ? (
+                <>Source: <strong>{liveInference.source === 'LIVE_XGBOOST' ? `LIVE XGBoost Inference (${liveInference.durationMs} ms)` : 'FastAPI Verified Snapshot'}</strong> · Forecasts (+3h horizon) are strictly advisory.</>
+              ) : (
+                <>Estimates for the next 3 hours help you plan ahead. Always confirm open beds before transfer.</>
+              )}
             </p>
           </div>
           <div className="relative">
@@ -828,7 +1565,7 @@ export const AgentActivityPage: React.FC = () => {
               type="text"
               value={predQuery}
               onChange={(e) => setPredQuery(e.target.value)}
-              placeholder="Filter hospital ID or city…"
+              placeholder="Search hospital or city…"
               className="rounded-xl bg-white/80 border border-white/95 pl-9 pr-3 py-1.5 text-xs text-[#241931] w-56"
             />
           </div>
@@ -840,12 +1577,12 @@ export const AgentActivityPage: React.FC = () => {
               <tr className="border-b border-purple-900/10 text-[#6d5b80] uppercase tracking-wider text-[10px]">
                 <th className="py-2 pr-3">Hospital</th>
                 <th className="py-2 px-2">Status</th>
-                <th className="py-2 px-2 bg-emerald-500/8">Obs Gen Avail</th>
-                <th className="py-2 px-2 bg-emerald-500/8">Obs ICU Avail</th>
-                <th className="py-2 px-2 bg-emerald-500/8">Obs Vents</th>
-                <th className="py-2 px-2 bg-[#a78bfa]/10">Pred Gen Occ (+3h)</th>
-                <th className="py-2 px-2 bg-[#a78bfa]/10">Pred ICU Occ (+3h)</th>
-                <th className="py-2 px-2 bg-pink-500/8">Pred ER Demand (3h)</th>
+                <th className="py-2 px-2 bg-emerald-500/8">Open General</th>
+                <th className="py-2 px-2 bg-emerald-500/8">Open ICU</th>
+                <th className="py-2 px-2 bg-emerald-500/8">Ventilators</th>
+                <th className="py-2 px-2 bg-[#a78bfa]/10">Expected General Bed Usage</th>
+                <th className="py-2 px-2 bg-[#a78bfa]/10">Expected ICU Bed Usage</th>
+                <th className="py-2 px-2 bg-pink-500/8">Expected Emergency Demand</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-purple-900/6 text-[#241931]">
@@ -859,17 +1596,17 @@ export const AgentActivityPage: React.FC = () => {
                       {h.profile.hospital_id} · {h.profile.city}
                       {isTop && (
                         <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-[#a78bfa] text-white">
-                          Top for {activeEmgId}
+                          Recommended
                         </span>
                       )}
                     </td>
-                    <td className="py-2 px-2 whitespace-nowrap">{h.dispatch_assessment.operating_status}</td>
+                    <td className="py-2 px-2 whitespace-nowrap">{friendlyStatus(h.dispatch_assessment.operating_status)}</td>
                     <td className="py-2 px-2 bg-emerald-500/5">{o.available_general_beds}</td>
                     <td className="py-2 px-2 bg-emerald-500/5">{o.available_icu_beds}</td>
                     <td className="py-2 px-2 bg-emerald-500/5">{o.available_ventilators}</td>
-                    <td className="py-2 px-2 bg-[#a78bfa]/6">{f.predicted_occupied_general_beds_raw.toFixed(2)}</td>
-                    <td className="py-2 px-2 bg-[#a78bfa]/6">{f.predicted_occupied_icu_beds_raw.toFixed(2)}</td>
-                    <td className="py-2 px-2 bg-pink-500/5">{f.predicted_emergency_arrivals_next_3h_raw.toFixed(2)}</td>
+                    <td className="py-2 px-2 bg-[#a78bfa]/6">{isAdminView ? f.predicted_occupied_general_beds_raw.toFixed(2) : f.predicted_occupied_general_beds_raw.toFixed(0)}</td>
+                    <td className="py-2 px-2 bg-[#a78bfa]/6">{isAdminView ? f.predicted_occupied_icu_beds_raw.toFixed(2) : f.predicted_occupied_icu_beds_raw.toFixed(0)}</td>
+                    <td className="py-2 px-2 bg-pink-500/5">{isAdminView ? f.predicted_emergency_arrivals_next_3h_raw.toFixed(2) : f.predicted_emergency_arrivals_next_3h_raw.toFixed(0)}</td>
                   </tr>
                 );
               })}
@@ -877,6 +1614,31 @@ export const AgentActivityPage: React.FC = () => {
           </table>
         </div>
       </GlassPanel>
+      {/* Side Drawer for Clicked Agent Details */}
+      <AgentDetailDrawer
+        open={drawerOpen}
+        loading={drawerLoading}
+        error={drawerError}
+        record={drawerRecord}
+        fallbackTitle={drawerTitle}
+        asOfTimestampUtc={forecastTimestampUtc}
+        defaultHospitalId={topHospitalId ?? 'H001'}
+        onClose={() => setDrawerOpen(false)}
+      />
+      <OrchestratorDrawer
+        open={orchDrawerOpen}
+        executionId={orchExecId}
+        reviewerId={clinicianId}
+        onClose={() => setOrchDrawerOpen(false)}
+        onChanged={refreshLatestExecution}
+      />
+      <HumanApprovalDrawer
+        open={approvalDrawerOpen}
+        executionId={orchExecId}
+        reviewerId={clinicianId}
+        onClose={() => setApprovalDrawerOpen(false)}
+        onChanged={refreshLatestExecution}
+      />
     </div>
   );
 };

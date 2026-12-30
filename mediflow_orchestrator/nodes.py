@@ -599,11 +599,22 @@ def make_nodes(deps: Optional[OrchestratorDependencies] = None) -> Dict[str, Cal
         resumed_at = d.clock_fn().astimezone(timezone.utc)
         decision = HumanApprovalDecision.model_validate(raw_response)
 
+        # Only exempt historical synthetic snapshot age from wall-clock comparison
+        # when explicitly configured with max_report_age_minutes == 0.
+        # Live hospital data and pause-window checks remain 100% strictly enforced.
+        is_historical_synthetic = (
+            bool(state.get("is_synthetic_data", True))
+            and not bool(state.get("is_live_hospital_data", False))
+            and int(state.get("max_report_age_minutes", DEFAULT_MAX_REPORT_AGE_MINUTES)) == 0
+        )
+        enforce_data_age = not is_historical_synthetic
+
         freshness_check = check_approval_resume_freshness(
             as_of_timestamp_utc=as_of_dt,
             paused_at_utc=paused_at,
             resumed_at_utc=resumed_at,
             max_approval_pause_minutes=max_pause_min,
+            enforce_data_age=enforce_data_age,
         )
 
         # Also enforce decision.decided_at_utc against pause window!
@@ -612,6 +623,7 @@ def make_nodes(deps: Optional[OrchestratorDependencies] = None) -> Dict[str, Cal
             paused_at_utc=paused_at,
             resumed_at_utc=decision.decided_at_utc,
             max_approval_pause_minutes=max_pause_min,
+            enforce_data_age=enforce_data_age,
         )
         effective_freshness = (
             decision_freshness if not decision_freshness.is_fresh else freshness_check

@@ -13,10 +13,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { friendlyStatus } from '../lib/labels';
 import { GlassPanel, MagneticButton, TiltGlassCard } from '../components/GlassEffects';
 
 export const CommandCentrePage: React.FC = () => {
-  const { report, queue, activeRequests, enqueueBurst, updateEmergencyStatus, clearCompletedQueue } = useData();
+  const { report, dashboardSummary, queue, activeRequests, enqueueBurst, updateEmergencyStatus, clearCompletedQueue } = useData();
   const navigate = useNavigate();
 
   const hospitals = report?.hospitals ?? [];
@@ -35,8 +36,14 @@ export const CommandCentrePage: React.FC = () => {
   );
   const totalOccupiedPatients = totals.occGen + totals.occIcu + totals.occEr;
 
-  const pendingCount = queue.filter((q) => q.status === 'AWAITING_HUMAN_APPROVAL').length;
+  const pendingCount = dashboardSummary
+    ? dashboardSummary.emergencies.pending_approvals
+    : queue.filter((q) => q.status === 'AWAITING_HUMAN_APPROVAL').length;
   const escalatedCount = queue.filter((q) => q.status === 'ESCALATED').length;
+  const criticalCount = dashboardSummary
+    ? dashboardSummary.emergencies.critical
+    : queue.filter((q) => q.severity === 'critical').length;
+  const totalRegistered = dashboardSummary ? dashboardSummary.emergencies.total : queue.length;
 
   return (
     <div className="space-y-6">
@@ -45,17 +52,17 @@ export const CommandCentrePage: React.FC = () => {
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-[#241931]">Emergency Command Centre</h1>
           <p className="text-sm text-[#564666] mt-1">
-            Real-time decision support across {report?.summary.total_hospitals ?? 50} hospitals. All assignments await human approval.
+            Live bed overview across {report?.summary.total_hospitals ?? 50} hospitals. Staff must approve every patient assignment.
           </p>
         </div>
         <div className="flex flex-wrap gap-2.5">
           <MagneticButton variant="glass" onClick={() => enqueueBurst(8)}>
             <Zap className="w-4 h-4 text-pink-500" />
-            Simulate 8 Concurrent Requests
+            Add 8 Sample Cases
           </MagneticButton>
           <MagneticButton variant="primary" onClick={() => navigate('/allocation')}>
             <Siren className="w-4 h-4" />
-            New Emergency Intake
+            New Emergency Request
           </MagneticButton>
         </div>
       </div>
@@ -73,32 +80,32 @@ export const CommandCentrePage: React.FC = () => {
           },
           {
             label: 'Available ICU Beds',
-            value: totals.icuAvail.toLocaleString(),
-            sub: 'Observed (post-cap)',
+            value: (dashboardSummary?.hospitals.available_icu_beds ?? totals.icuAvail).toLocaleString(),
+            sub: 'Currently open',
             icon: HeartPulse,
             tone: 'from-purple-400/22 to-fuchsia-300/18 text-purple-600',
             float: 'mid' as const,
           },
           {
             label: 'Available General Beds',
-            value: totals.genAvail.toLocaleString(),
-            sub: 'Observed (post-cap)',
+            value: (dashboardSummary?.hospitals.available_general_beds ?? totals.genAvail).toLocaleString(),
+            sub: 'Currently open',
             icon: BedDouble,
             tone: 'from-emerald-400/20 to-teal-300/15 text-emerald-600',
             float: 'alt' as const,
           },
           {
             label: 'Available Ventilators',
-            value: totals.ventAvail.toLocaleString(),
-            sub: 'Observed (post-cap)',
+            value: (dashboardSummary?.hospitals.available_ventilators ?? totals.ventAvail).toLocaleString(),
+            sub: 'Currently ready',
             icon: Wind,
             tone: 'from-violet-400/22 to-pink-300/18 text-violet-600',
             float: 'slow' as const,
           },
           {
-            label: 'Awaiting Human Review',
+            label: 'Waiting for Approval',
             value: String(pendingCount),
-            sub: `${escalatedCount} escalated · ${activeRequests} evaluating`,
+            sub: `${totalRegistered} saved · ${criticalCount} critical · ${escalatedCount || activeRequests} active`,
             icon: ShieldCheck,
             tone: 'from-amber-400/22 to-rose-300/18 text-amber-600',
             float: 'none' as const,
@@ -110,7 +117,7 @@ export const CommandCentrePage: React.FC = () => {
                 <card.icon className="w-5 h-5" />
               </div>
               <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-white/75 text-purple-700/75">
-                Synthetic
+                Demo Data
               </span>
             </div>
             <div className="mt-4 text-2xl xl:text-3xl font-extrabold text-[#241931]">{card.value}</div>
@@ -125,9 +132,9 @@ export const CommandCentrePage: React.FC = () => {
         <GlassPanel variant="strong" reflect={false} className="xl:col-span-8 rounded-3xl p-5 sm:p-6">
           <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
             <div>
-              <h2 className="text-lg font-bold text-[#241931]">Concurrent Dispatch Queue</h2>
+              <h2 className="text-lg font-bold text-[#241931]">Emergency Requests</h2>
               <p className="text-xs text-[#6d5b80]">
-                Non-blocking client queue with duplicate emergency_id protection &amp; human approval controls.
+                Review recommended hospitals and approve or reject each case.
               </p>
             </div>
             <button
@@ -144,18 +151,18 @@ export const CommandCentrePage: React.FC = () => {
               <thead>
                 <tr className="text-[11px] uppercase tracking-wider text-[#7a688d] border-b border-purple-900/10">
                   <th className="py-2.5 pr-3">Emergency</th>
-                  <th className="py-2.5 pr-3">Severity</th>
-                  <th className="py-2.5 pr-3">Specialty</th>
-                  <th className="py-2.5 pr-3">Top Match (Haversine)</th>
+                  <th className="py-2.5 pr-3">Urgency</th>
+                  <th className="py-2.5 pr-3">Department</th>
+                  <th className="py-2.5 pr-3">Recommended Hospital</th>
                   <th className="py-2.5 pr-3">Status</th>
-                  <th className="py-2.5 text-right">Human Action</th>
+                  <th className="py-2.5 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-purple-900/6 text-sm">
                 {queue.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-10 text-center text-[#7a688d] text-sm">
-                      Queue empty. Submit an emergency or burst-test 8 concurrent requests above.
+                      No emergency requests yet. Submit a new request or add sample cases above.
                     </td>
                   </tr>
                 ) : (
@@ -187,18 +194,18 @@ export const CommandCentrePage: React.FC = () => {
                             <span className="font-semibold">{item.recommendedHospitalId}</span>{' '}
                             <span className="text-xs text-[#7a688d]">({item.distanceKm} km)</span>
                             <div className="text-[11px] text-[#7a688d] truncate max-w-[180px]">
-                              {item.compatibleCount} compatible
+                              {item.compatibleCount} suitable
                             </div>
                           </div>
                         ) : item.status === 'EVALUATING' ? (
-                          <span className="text-xs text-pink-600">Evaluating…</span>
+                          <span className="text-xs text-pink-600">Checking hospitals…</span>
                         ) : (
-                          <span className="text-xs text-rose-600">No match</span>
+                          <span className="text-xs text-rose-600">No matching hospital</span>
                         )}
                       </td>
                       <td className="py-3 pr-3 whitespace-nowrap">
                         <span className="text-xs font-medium text-[#4a3a5c]">
-                          {item.status.replace(/_/g, ' ')}
+                          {friendlyStatus(item.status)}
                         </span>
                       </td>
                       <td className="py-3 text-right whitespace-nowrap">
