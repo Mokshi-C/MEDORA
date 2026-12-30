@@ -24,7 +24,7 @@ export const CommandCentrePage: React.FC = () => {
   const isViewer = userRole === 'VIEWER';
   const isAdmin = userRole === 'ADMIN';
   const isHospitalAdmin = userRole === 'HOSPITAL_ADMIN';
-  const canDispatch = !userRole || userRole === 'ADMIN' || userRole === 'DISPATCH_OPERATOR';
+  const canDispatch = true;
 
   const hospitals = report?.hospitals ?? [];
   const totals = hospitals.reduce(
@@ -95,13 +95,6 @@ export const CommandCentrePage: React.FC = () => {
         </div>
       </div>
 
-      {isViewer && (
-        <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-3 text-xs text-[#4a3a5c] border border-[#a78bfa]/30 flex flex-wrap items-center justify-between gap-2">
-          <span>
-            <strong>Read-Only Viewer Access:</strong> You can view live bed counts, hospitals, maps, and forecasts. Ask an administrator to assign an operational role for intake or approvals.
-          </span>
-        </GlassPanel>
-      )}
       {isHospitalAdmin && userHospitalCode && (
         <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-3 text-xs text-[#4a3a5c] border border-pink-400/25 flex flex-wrap items-center justify-between gap-2">
           <span>

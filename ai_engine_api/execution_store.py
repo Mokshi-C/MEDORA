@@ -37,9 +37,17 @@ AGENT_META: Dict[str, Dict[str, str]] = {
         "name": "Resource Allocation (Resource Optimization Engine)",
         "description": "Runs Phase 5 shared-resource constraints and Google OR-Tools CP-SAT multi-patient optimization.",
     },
+    "multi_agent_orchestrator": {
+        "name": "Coordination Process (LangGraph Multi-Agent Orchestrator)",
+        "description": "Executes the stateful LangGraph workflow with persistent checkpointing and pauses at mandatory human approval.",
+    },
+    "human_approval_gate": {
+        "name": "Approval Required (Human Approval Gate)",
+        "description": "Enforces mandatory staff review and records approve, reject, or external escalation decisions before dispatch.",
+    },
     "dynamic_replanning": {
         "name": "Alternative Hospital Planning (Dynamic Replanning Agent)",
-        "description": "Detects hospital closures/capacity changes, deduplicates events, and triggers reassessment when needed.",
+        "description": "Detects hospital closures/capacity changes, checks ML surge risk, and evaluates backup hospitals via OR-Tools CP-SAT.",
     },
 }
 
@@ -323,16 +331,81 @@ class ExecutionStore:
                 rec["result"] = result
                 self._persist(rec)
 
+    @staticmethod
+    def _with_derived_legacy_stages(rec: Dict[str, Any]) -> Dict[str, Any]:
+        """Derive Stages 5 & 6 read-only for older pre-7-stage executions (never mutates DB)."""
+        agents = dict(rec.get("agents") or {})
+        statuses = dict(rec.get("agent_statuses") or {})
+        res = rec.get("result") or {}
+        lg = res.get("langgraph_workflow") or {}
+        tl = rec.get("timeline") or []
+        eid = rec["execution_id"]
+
+        wf_evt = next((e for e in tl if e.get("event_type") in ("workflow_started", "workflow_unavailable")), None)
+        ap_evt = next((e for e in tl if e.get("event_type") == "approval_required"), None)
+
+        if "multi_agent_orchestrator" not in agents:
+            wf_interrupted = bool(lg.get("interrupted_for_human_approval"))
+            wf_st = "interrupted" if wf_interrupted else (
+                "completed" if rec.get("approval_status") == "approved" else (
+                    "failed" if res.get("langgraph_error") else (
+                        "awaiting_human_approval" if rec.get("status") == "awaiting_human_approval" else rec.get("status", "not_executed")
+                    )
+                )
+            )
+            a5 = _empty_agent_record("multi_agent_orchestrator", eid)
+            a5["status"] = wf_st
+            a5["started_at"] = (wf_evt or {}).get("timestamp_utc") or rec.get("created_at_utc")
+            a5["completed_at"] = (wf_evt or {}).get("timestamp_utc") or rec.get("completed_at_utc")
+            a5["output"] = {
+                "workflow_id": rec.get("workflow_id"),
+                "pipeline_status": lg.get("pipeline_status") or rec.get("status"),
+                "interrupted_for_human_approval": wf_interrupted,
+                "derived_from_legacy_execution": True,
+            } if (lg or rec.get("workflow_id")) else None
+            a5["error"] = res.get("langgraph_error")
+            agents["multi_agent_orchestrator"] = a5
+            statuses["multi_agent_orchestrator"] = wf_st
+
+        if "human_approval_gate" not in agents:
+            appr_raw = str(rec.get("approval_status") or "pending").lower()
+            ap_st = (
+                "completed" if appr_raw == "approved" else (
+                    "rejected" if appr_raw == "rejected" else (
+                        "escalated_external" if appr_raw == "escalated_external" else (
+                            "awaiting_human_approval" if rec.get("status") == "awaiting_human_approval" else "not_executed"
+                        )
+                    )
+                )
+            )
+            a6 = _empty_agent_record("human_approval_gate", eid)
+            a6["status"] = ap_st
+            a6["started_at"] = (ap_evt or {}).get("timestamp_utc") or rec.get("completed_at_utc")
+            a6["completed_at"] = rec.get("completed_at_utc") if appr_raw in ("approved", "rejected", "escalated_external") else None
+            a6["output"] = {
+                "status": str(rec.get("approval_status") or "pending").upper(),
+                "workflow_id": rec.get("workflow_id"),
+                "derived_from_legacy_execution": True,
+            }
+            agents["human_approval_gate"] = a6
+            statuses["human_approval_gate"] = ap_st
+
+        return {**rec, "agents": agents, "agent_statuses": statuses}
+
     def get(self, execution_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
-            return self._executions.get(execution_id)
+            rec = self._executions.get(execution_id)
+            if rec is None:
+                return None
+            return self._with_derived_legacy_stages(rec)
 
     def get_agent_record(self, execution_id: str, agent_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             rec = self._executions.get(execution_id)
             if rec is None:
                 return None
-            return rec["agents"].get(agent_id) or _empty_agent_record(agent_id, execution_id)
+            norm = self._with_derived_legacy_stages(rec)
+            return norm["agents"].get(agent_id) or _empty_agent_record(agent_id, execution_id)
 
     def list_pending_approvals(self) -> List[Dict[str, Any]]:
         with self._lock:

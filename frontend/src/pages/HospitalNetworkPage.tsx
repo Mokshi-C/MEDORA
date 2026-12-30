@@ -512,16 +512,12 @@ export const HospitalNetworkPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Update Hospital Status & Open Capacity */}
+              {/* Update Hospital Status & Open Capacity — authorized roles only */}
+              {canEditHospitals && (
               <div className="mt-5 rounded-2xl bg-white/75 border border-[#a78bfa]/30 p-4 space-y-3 text-xs">
                 <div className="font-bold uppercase tracking-wider text-[#5b3cc4]">
-                  {canEditHospitals ? 'Update Hospital Availability' : 'Hospital Availability (Read-Only)'}
+                  Update Hospital Availability
                 </div>
-                {!canEditHospitals ? (
-                  <p className="text-[#564666]">
-                    You have read-only access to hospital details. Only administrators or assigned hospital staff can modify operational status or bed counts.
-                  </p>
-                ) : (
                 <>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end">
                   <div className="col-span-2 sm:col-span-1">
@@ -604,8 +600,8 @@ export const HospitalNetworkPage: React.FC = () => {
                   )}
                 </div>
                 </>
-                )}
               </div>
+              )}
             </GlassPanel>
           </div>
         );

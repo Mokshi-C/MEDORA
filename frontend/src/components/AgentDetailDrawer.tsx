@@ -432,13 +432,15 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
               const friendlyRp =
                 statusStr === 'REPLANNING_TRIGGERED_ALTERNATIVE_READY'
                   ? 'Backup Ready (Alert Detected)'
-                  : statusStr === 'REPLANNING_CONTINGENCY_READY'
-                    ? 'Backup Verified'
-                    : statusStr === 'NO_ALTERNATIVE_AVAILABLE'
-                      ? 'No Backup Available'
-                      : statusStr === 'NO_PRIMARY_TO_REPLACE'
-                        ? 'No Primary Hospital Found'
-                        : friendlyStatus(statusStr);
+                  : statusStr === 'NO_REPLANNING_REQUIRED'
+                    ? 'No Replanning Needed'
+                    : statusStr === 'REPLANNING_CONTINGENCY_READY'
+                      ? 'Backup Verified'
+                      : statusStr === 'NO_ALTERNATIVE_AVAILABLE'
+                        ? 'No Backup Available'
+                        : statusStr === 'NO_PRIMARY_TO_REPLACE'
+                          ? 'No Primary Hospital Found'
+                          : friendlyStatus(statusStr);
               const reasonCodes = Array.isArray(out.live_reason_codes) ? out.live_reason_codes.map(String) : [];
               return (
                 <div className="rounded-2xl bg-white/72 border border-white/90 p-4 text-xs space-y-3">

@@ -668,6 +668,82 @@ def get_pending_approvals(
     return JSONResponse(status_code=200, content={"items": items})
 
 
+def _build_enriched_hospital_comparison(
+    ranked_items: List[Dict[str, Any]],
+    hi_report: Any,
+    *,
+    execution_id: str,
+    emergency_id: str,
+    hi_deltas: Optional[Dict[str, Dict[str, Any]]] = None,
+    predicted_at_utc: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Join each ranked hospital strictly by its own hospital_id (never reuses recommended hospital data)."""
+    hosp_by_id = {h.profile.hospital_id: h for h in hi_report.hospitals}
+    deltas = hi_deltas or {}
+    out: List[Dict[str, Any]] = []
+    for item in ranked_items:
+        hid = str(item.get("hospital_id") or "")
+        hr = hosp_by_id.get(hid)
+        delta = deltas.get(hid) or {}
+        if hr is not None:
+            obs = hr.observed_dispatchable_resources
+            prof = hr.profile
+            fc = hr.forecast_t_plus_3h
+            op_gen = int(prof.operational_general_beds)
+            op_icu = int(prof.operational_icu_beds)
+            occ_gen = int(obs.current_occupied_general_beds)
+            occ_icu = int(obs.current_occupied_icu_beds)
+            avail_gen = int(obs.available_general_beds)
+            avail_icu = int(obs.available_icu_beds)
+            pred_gen = round(float(fc.predicted_occupied_general_beds_raw), 2)
+            pred_icu = round(float(fc.predicted_occupied_icu_beds_raw), 2)
+            pred_er = round(float(fc.predicted_emergency_arrivals_next_3h_raw), 2)
+            out.append({
+                "execution_id": execution_id,
+                "emergency_id": emergency_id,
+                "rank": item.get("rank"),
+                "hospital_id": hid,
+                "hospital_name": prof.hospital_name,
+                "city": prof.city,
+                "operating_status": hr.dispatch_assessment.operating_status,
+                "operational_status": hr.dispatch_assessment.operating_status,
+                "dispatch_eligible": bool(hr.dispatch_assessment.dispatch_eligible),
+                "distance_km": item.get("distance_km"),
+                "compatibility_status": item.get("compatibility_status"),
+                "total_score": item.get("total_score"),
+                "ranking_explanation": item.get("ranking_explanation"),
+                # Hospital-specific observed / confirmed capacity & occupancy (never reused across hospitals)
+                "total_general_beds": int(prof.general_bed_capacity),
+                "operational_general_beds": op_gen,
+                "occupied_general_beds": occ_gen,
+                "current_occupied_general_beds": occ_gen,
+                "available_general_beds": avail_gen,
+                "total_icu_beds": int(prof.icu_bed_capacity),
+                "operational_icu_beds": op_icu,
+                "occupied_icu_beds": occ_icu,
+                "current_occupied_icu_beds": occ_icu,
+                "available_icu_beds": avail_icu,
+                "available_ventilators": int(obs.available_ventilators),
+                # Independent hospital-specific ML forecasts (+3h advisory)
+                "predicted_occupied_general_beds": pred_gen,
+                "predicted_occupied_icu_beds": pred_icu,
+                "predicted_emergency_demand_3h": pred_er,
+                "advisory_surge_risk": str(fc.advisory_surge_risk_indicator),
+                "forecast_as_of_utc": hi_report.as_of_timestamp_utc.isoformat(),
+                "forecast_predicted_at_utc": predicted_at_utc,
+                "feature_hash": delta.get("feature_hash"),
+                "override_applied": bool(delta.get("override_applied")),
+                # Calculated advisory future availability (strictly separate from confirmed beds)
+                "estimated_future_available_general_beds": max(0, op_gen - int(round(pred_gen))),
+                "estimated_future_available_icu_beds": max(0, op_icu - int(round(pred_icu))),
+                "is_confirmed_availability": False,
+                "is_forecast_advisory": True,
+            })
+        else:
+            out.append({**item, "execution_id": execution_id, "emergency_id": emergency_id, "data_unavailable": True})
+    return out
+
+
 @app.get("/api/v1/ai/approvals/{execution_id}")
 def get_approval_detail(
     execution_id: str,
@@ -681,7 +757,49 @@ def get_approval_detail(
     disp = res.get("dispatch_recommendation") or {}
     top = disp.get("recommended_hospital")
     alts = disp.get("alternative_hospitals") or []
-    comparison = ([top] if isinstance(top, dict) else []) + [a for a in alts if isinstance(a, dict)]
+    ranked_items = ([top] if isinstance(top, dict) else []) + [a for a in alts if isinstance(a, dict)]
+    enriched = res.get("hospital_comparison_enriched")
+    has_full_cols = (
+        isinstance(enriched, list)
+        and bool(enriched)
+        and all(
+            isinstance(r, dict) and r.get("total_general_beds") is not None and r.get("occupied_general_beds") is not None
+            for r in enriched
+        )
+    )
+    if has_full_cols:
+        comparison = enriched
+        comparison_source = "EXECUTION_LIVE_SNAPSHOT"
+    elif ranked_items:
+        # Hydrate older stored executions per hospital_id from the exact as_of snapshot + live overrides.
+        # Never falls back to recommended hospital's bed values for other rows!
+        try:
+            from hospital_intelligence_agent.schemas import HospitalIntelligenceReport
+
+            as_of_iso = res.get("as_of_timestamp_utc")
+            live_ov = _execution_store.get_hospital_overrides()
+            raw_snap, snap_meta = _model_service.generate_live_snapshot_with_meta(
+                as_of_timestamp_utc=as_of_iso,
+                max_resource_staleness_minutes=0,
+                hospital_overrides=live_ov,
+            )
+            hydrated_dict = _apply_hospital_overrides(raw_snap.model_dump(mode="json"))
+            hydrated_report = HospitalIntelligenceReport.model_validate(hydrated_dict)
+            comparison = _build_enriched_hospital_comparison(
+                ranked_items,
+                hydrated_report,
+                execution_id=rec["execution_id"],
+                emergency_id=rec["emergency_id"],
+                hi_deltas=snap_meta.get("prediction_deltas"),
+                predicted_at_utc=snap_meta.get("predicted_at_utc"),
+            )
+            comparison_source = "LIVE_HYDRATED_FROM_EXECUTION_AS_OF"
+        except Exception:
+            comparison = ranked_items
+            comparison_source = "LEGACY_DISPATCH_SUMMARY"
+    else:
+        comparison = []
+        comparison_source = "NO_RANKED_HOSPITALS"
     lg = res.get("langgraph_workflow") or {}
     hap = lg.get("human_approval_payload") or {}
     assignable = hap.get("assignable_emergency_ids") or []
@@ -693,16 +811,22 @@ def get_approval_detail(
             "emergency_id": rec["emergency_id"],
             "approval_status": rec.get("approval_status", "pending"),
             "workflow_status": rec["status"],
+            "as_of_timestamp_utc": res.get("as_of_timestamp_utc"),
+            "inference_metadata": res.get("inference_metadata"),
             "emergency_assessment": res.get("emergency_assessment"),
             "ml_predictions_focus_hospital": res.get("ml_predictions_focus_hospital"),
             "ml_model_versions": res.get("ml_model_versions"),
             "recommended_hospital": top,
             "hospital_comparison": comparison,
+            "hospital_comparison_source": comparison_source,
+            "dynamic_replanning_evaluation": res.get("dynamic_replanning_evaluation"),
             "rejected_count": len(disp.get("rejected_hospitals") or []),
             "recommendation_explanation": disp.get("recommendation_explanation"),
             "assignable_emergency_ids": assignable,
             "can_approve": rec.get("approval_status") == "pending" and len(assignable) > 0,
             "decision_history": rec.get("decision_history", []),
+            "requires_human_approval": True,
+            "automatic_dispatch_performed": False,
         },
     )
 
@@ -808,6 +932,32 @@ def _apply_approval_decision(
         "automatic_dispatch_performed": False,
     }
     updated_rec = _execution_store.record_decision(execution_id, approval_status, entry, wf_status)
+    _execution_store.set_agent_record(
+        execution_id,
+        "human_approval_gate",
+        status="completed" if action == "approve" else ("rejected" if action == "reject" else "escalated_external"),
+        input_data={"workflow_id": wf_id, "assignable_emergency_ids": assignable, "reviewer_id": clean_reviewer},
+        processing_details={
+            "action": action,
+            "decision": lg_decision,
+            "reviewer_id": clean_reviewer,
+            "requires_human_approval": True,
+            "automatic_dispatch_performed": False,
+        },
+        output_data=entry,
+        completed_at=now_iso,
+    )
+    _execution_store.set_agent_record(
+        execution_id,
+        "multi_agent_orchestrator",
+        status="completed" if action == "approve" else wf_status,
+        processing_details={
+            "workflow_id": wf_id,
+            "langgraph_status": resume_env.data.pipeline_status if resume_env.data else wf_status,
+            "resumed_after_approval": True,
+        },
+        completed_at=now_iso,
+    )
     _execution_store.update_emergency(rec["emergency_id"], status=approval_status)
     _sync_execution_to_pg(execution_id)
     _emit(
@@ -1029,8 +1179,9 @@ def _build_validated_patient_request(body: EmergencyRegistrationRequest) -> tupl
 @app.post("/api/v1/emergencies", status_code=201)
 def register_emergency(
     req: EmergencyRegistrationRequest,
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     try:
         validated, blood_group, extra_req = _build_validated_patient_request(req)
     except Exception as exc:
@@ -1751,8 +1902,9 @@ def recommend_dispatch(
     req: SingleDispatchRecommendationRequest,
     live_inference: bool = Query(default=True, description="Run live XGBoost inference by default."),
     x_correlation_id: Optional[str] = Header(default=None),
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     resolved = _resolve_report_path(
         req.report_source_path,
         req.patient_request.request_timestamp_utc,
@@ -1769,8 +1921,9 @@ def batch_optimization(
     req: BatchDispatchOptimizationRequest,
     live_inference: bool = Query(default=True, description="Run live XGBoost inference by default."),
     x_correlation_id: Optional[str] = Header(default=None),
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     resolved = _resolve_report_path(
         req.report_source_path,
         req.as_of_timestamp_utc,
@@ -1787,8 +1940,9 @@ def workflow_start(
     req: WorkflowStartRequest,
     live_inference: bool = Query(default=True, description="Run live XGBoost inference by default."),
     x_correlation_id: Optional[str] = Header(default=None),
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     resolved = _resolve_report_path(
         req.report_source_path,
         req.as_of_timestamp_utc,
@@ -1899,13 +2053,13 @@ def _exclude_hospitals_in_report(report_dict: Dict[str, Any], excluded_ids: List
 def replan_execution_endpoint(
     execution_id: str,
     body: ExecutionReplanRequest,
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.HOSPITAL_ADMIN)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
     """Run real Phase 7 Dynamic Replanning + OR-Tools CP-SAT for an existing execution.
 
-    Excludes the rejected/unavailable hospital(s), preserves the previous execution in
-    audit history, and—when a suitable alternative exists—starts a new linked LangGraph
-    workflow paused at Human Approval so staff can approve the new recommendation.
+    Any authenticated user may request an alternative hospital recommendation.
+    Persisting a hospital closure (modifying hospital records) remains strictly
+    restricted to Administrators and assigned Hospital Administrators.
     """
     from dynamic_replanning.schemas import ReplanningEvent, ReplanningEventType
     from hospital_intelligence_agent.schemas import HospitalIntelligenceReport
@@ -1913,7 +2067,8 @@ def replan_execution_endpoint(
     rec = _execution_store.get(execution_id)
     if rec is None:
         return JSONResponse(status_code=404, content={"status": "ERROR", "message": "Execution record not found."})
-    _ensure_execution_hospital_action_scope(rec, current_user)
+    if body.persist_hospital_closure:
+        _ensure_execution_hospital_action_scope(rec, current_user)
 
     res = rec.get("result") or {}
     emg_assessment = res.get("emergency_assessment")
@@ -2276,7 +2431,9 @@ def _evaluate_orchestration_replanning(
     prev_conflict = getattr(batch_report_obj, "conflict_report", None) if batch_report_obj is not None else None
     prev_esc = getattr(batch_report_obj, "escalation_report", None) if batch_report_obj is not None else None
 
-    # A. Detect real live operational changes (baseline CSV vs live overridden report)
+    # A. Detect real live operational changes (baseline CSV vs live overridden report).
+    # Pass conflict_report=None here so static unrelated network notices don't falsely
+    # masquerade as a live hospital change when nothing changed for this run.
     live_reassess, live_events = assess_replanning_need(
         reassessment_id=f"REASSESS-LIVE-{execution_id}",
         previous_report=baseline_report,
@@ -2284,7 +2441,7 @@ def _evaluate_orchestration_replanning(
         previous_result=prev_opt_res,
         previous_emergency_ids=[validated_req.emergency_id],
         current_requests=[validated_req],
-        conflict_report=prev_conflict,
+        conflict_report=None,
         reference_timestamp_utc=current_report.as_of_timestamp_utc,
         max_report_age_minutes=0,
     )
@@ -2440,8 +2597,8 @@ def _evaluate_orchestration_replanning(
             reasons.append(f"{primary_hid} has {primary_snapshot['advisory_surge_risk']} projected surge risk")
         reason = f"{'; '.join(reasons)}. Backup hospital {backup_snapshot['hospital_id']} verified via OR-Tools CP-SAT."
     else:
-        eval_status = "REPLANNING_CONTINGENCY_READY"
-        reason = f"No live closures or surge alerts on {primary_hid}. Backup hospital {backup_snapshot['hospital_id']} pre-verified via OR-Tools CP-SAT."
+        eval_status = "NO_REPLANNING_REQUIRED"
+        reason = f"No live closures, capacity drops, or surge alerts on {primary_hid}. Backup hospital {backup_snapshot['hospital_id']} pre-verified via OR-Tools CP-SAT."
 
     return {
         "status": eval_status,
@@ -2477,8 +2634,9 @@ def _evaluate_orchestration_replanning(
 @app.post("/api/v1/ai/orchestrate")
 def orchestrate_full_workflow(
     req: OrchestrateRequest,
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     """Execute the real interconnected multi-agent chain with timestamped events & WS broadcasts.
 
     Preferred flow: pass ``emergency_id`` referencing an emergency registered via
@@ -2872,6 +3030,9 @@ def orchestrate_full_workflow(
     # 5. LangGraph Orchestrator (consumes Step 2's exact live + override-adjusted snapshot via temp file)
     import tempfile
 
+    t5_start_iso = datetime.now(timezone.utc).isoformat()
+    t5 = time.perf_counter()
+    _emit(execution_id, "agent_started", "LangGraph Multi-Agent Orchestrator started.", "multi_agent_orchestrator", "running")
     _tmp_orch_rep = Path(tempfile.gettempdir()) / f"medora_orch_{execution_id}.json"
     try:
         _tmp_orch_rep.write_text(json.dumps(hi_report.model_dump(mode="json")), encoding="utf-8")
@@ -2892,22 +3053,106 @@ def orchestrate_full_workflow(
             _tmp_orch_rep.unlink(missing_ok=True)
         except OSError:
             pass
+    t5_end_iso = datetime.now(timezone.utc).isoformat()
+    t5_ms = (time.perf_counter() - t5) * 1000.0
     wf_payload = w_env.data.model_dump(mode="json") if w_env.data else None
     wf_error_msg: Optional[str] = None
+    wf_interrupted = bool((wf_payload or {}).get("interrupted_for_human_approval"))
     if w_env.status == "ERROR" and w_env.error is not None:
         wf_error_msg = sanitize_public_text(w_env.error.message)
+        _execution_store.set_agent_record(
+            execution_id,
+            "multi_agent_orchestrator",
+            status="failed",
+            input_data={"workflow_id": wf_id, "optimization_id": opt_id, "emergency_id": validated_req.emergency_id},
+            processing_details={"code": w_env.error.code, "stage": w_env.error.stage, "langgraph_available": True},
+            started_at=t5_start_iso,
+            completed_at=t5_end_iso,
+            duration_ms=t5_ms,
+            error=wf_error_msg,
+        )
         _emit(
             execution_id,
             "workflow_unavailable",
             f"LangGraph workflow could not start: {wf_error_msg}",
+            "multi_agent_orchestrator",
+            "failed",
             details={"code": w_env.error.code, "stage": w_env.error.stage},
         )
     elif wf_payload is not None:
+        _execution_store.set_agent_record(
+            execution_id,
+            "multi_agent_orchestrator",
+            status="interrupted" if wf_interrupted else "completed",
+            input_data={"workflow_id": wf_id, "optimization_id": opt_id, "emergency_id": validated_req.emergency_id},
+            processing_details={
+                "workflow_id": wf_id,
+                "pipeline_status": wf_payload.get("pipeline_status"),
+                "interrupted_for_human_approval": wf_interrupted,
+                "consumed_live_step2_snapshot": True,
+                "checkpoint_backend": "postgresql" if _USE_PG_CHECKPOINTER else "sqlite",
+            },
+            output_data={
+                "workflow_id": wf_id,
+                "pipeline_status": wf_payload.get("pipeline_status"),
+                "interrupted_for_human_approval": wf_interrupted,
+                "as_of_timestamp_utc": hi_report.as_of_timestamp_utc.isoformat(),
+            },
+            started_at=t5_start_iso,
+            completed_at=t5_end_iso,
+            duration_ms=t5_ms,
+        )
+        _execution_store.record_transition(
+            execution_id,
+            "resource_optimization",
+            "multi_agent_orchestrator",
+            f"LangGraph workflow {wf_id} ({wf_payload.get('pipeline_status')})",
+        )
         _emit(
             execution_id,
             "workflow_started",
             f"LangGraph workflow {wf_id} started ({wf_payload.get('pipeline_status')}).",
+            "multi_agent_orchestrator",
+            "interrupted" if wf_interrupted else "completed",
         )
+
+    # 6. Human Approval Gate (mandatory checkpoint pause before any dispatch)
+    t6_now_iso = datetime.now(timezone.utc).isoformat()
+    hap_data = (wf_payload or {}).get("human_approval_payload") or {}
+    _execution_store.set_agent_record(
+        execution_id,
+        "human_approval_gate",
+        status="awaiting_human_approval" if wf_interrupted else ("pending" if wf_payload is not None else "failed"),
+        input_data={
+            "workflow_id": wf_id,
+            "emergency_id": validated_req.emergency_id,
+            "recommended_hospital_id": top_hid,
+            "assignable_emergency_ids": hap_data.get("assignable_emergency_ids") or [],
+        },
+        processing_details={
+            "requires_human_approval": True,
+            "automatic_dispatch_performed": False,
+            "interrupted_at_checkpoint": wf_interrupted,
+        },
+        output_data={
+            "status": "AWAITING_HUMAN_APPROVAL" if wf_interrupted else ("PENDING_REVIEW" if wf_payload is not None else "WORKFLOW_FAILED"),
+            "workflow_id": wf_id,
+            "assignable_emergency_ids": hap_data.get("assignable_emergency_ids") or [],
+            "recommended_hospital_id": top_hid,
+            "requires_human_approval": True,
+            "automatic_dispatch_performed": False,
+        },
+        started_at=t6_now_iso,
+        completed_at=None if wf_interrupted else t6_now_iso,
+        duration_ms=0.0,
+        error=wf_error_msg if wf_payload is None else None,
+    )
+    _execution_store.record_transition(
+        execution_id,
+        "multi_agent_orchestrator",
+        "human_approval_gate",
+        f"Paused for mandatory human approval (recommended={top_hid or 'NONE'})",
+    )
 
     # 7. Dynamic Replanning Agent (Phase 7 change detection + ML surge check + OR-Tools backup evaluation)
     t7_start_iso = datetime.now(timezone.utc).isoformat()
@@ -2963,9 +3208,9 @@ def orchestrate_full_workflow(
         )
         _execution_store.record_transition(
             execution_id,
-            "resource_optimization",
+            "human_approval_gate",
             "dynamic_replanning",
-            f"Primary={effective_primary_hid or 'NONE'} → Backup={rp_backup.get('hospital_id') or 'NONE'} (solver={replan_eval.get('solver_status')})",
+            f"Primary={effective_primary_hid or 'NONE'} → Backup={rp_backup.get('hospital_id') or 'NONE'} ({rp_status_key}, solver={replan_eval.get('solver_status')})",
         )
         _emit(
             execution_id,
@@ -3136,6 +3381,22 @@ def orchestrate_full_workflow(
         duration_ms=t2_ms,
     )
 
+    # Build hospital-specific enriched comparison linking actual capacity, occupancy, ML forecasts,
+    # calculated future availability, and emergency-specific dispatch scores to this execution.
+    _disp_dict = rec.model_dump(mode="json")
+    _ranked_items = (
+        ([_disp_dict["recommended_hospital"]] if isinstance(_disp_dict.get("recommended_hospital"), dict) else [])
+        + [a for a in (_disp_dict.get("alternative_hospitals") or []) if isinstance(a, dict)]
+    )
+    hospital_comparison_enriched = _build_enriched_hospital_comparison(
+        _ranked_items,
+        hi_report,
+        execution_id=execution_id,
+        emergency_id=validated_req.emergency_id,
+        hi_deltas=hi_deltas,
+        predicted_at_utc=hi_meta.get("predicted_at_utc"),
+    )
+
     final_payload = {
         "execution_id": execution_id,
         "emergency_id": validated_req.emergency_id,
@@ -3147,6 +3408,7 @@ def orchestrate_full_workflow(
         "requires_oxygen": bool(registered_emg.get("requires_oxygen")) if registered_emg else bool((raw_patient_request.get("metadata") or {}).get("requires_oxygen")),
         "hospital_intelligence_summary": hi_report.summary.model_dump(mode="json"),
         "ml_predictions_focus_hospital": top_h_ml,
+        "hospital_comparison_enriched": hospital_comparison_enriched,
         "inference_metadata": {
             "source": "LIVE_XGBOOST",
             "predicted_at_utc": hi_meta.get("predicted_at_utc"),

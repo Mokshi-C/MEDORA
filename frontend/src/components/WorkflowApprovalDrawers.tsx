@@ -229,17 +229,21 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
   onClose,
   onChanged,
 }) => {
-  const { isAdminView } = useData();
+  const { isAdminView, authSession } = useData();
+  const canActOnApproval =
+    !authSession || authSession.user.role === 'ADMIN' || authSession.user.role === 'HOSPITAL_ADMIN';
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [pending, setPending] = useState<Array<Record<string, unknown>>>([]);
   const [selectedId, setSelectedId] = useState<string | null>(executionId);
+  const [selectedHospitalId, setSelectedHospitalId] = useState<string | null>(null);
   const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
   const [reason, setReason] = useState('');
   const [authority, setAuthority] = useState('Regional Medical Control');
   const [reviewer, setReviewer] = useState(reviewerId || 'DR-SUP-01');
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'approve' | 'reject' | 'replan' | 'escalate' | null>(null);
 
   const loadAll = async (targetId: string | null) => {
     setLoading(true);
@@ -252,8 +256,11 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
       if (pick) {
         const d = await getApprovalDetail(pick);
         setDetail(d);
+        const rows = (d?.hospital_comparison as Array<Record<string, unknown>> | undefined) ?? [];
+        setSelectedHospitalId(rows[0]?.hospital_id ? String(rows[0].hospital_id) : null);
       } else {
         setDetail(null);
+        setSelectedHospitalId(null);
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to load approvals');
@@ -265,6 +272,7 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
   useEffect(() => {
     if (!open) return;
     setMsg(null);
+    setConfirmAction(null);
     void loadAll(executionId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, executionId]);
@@ -272,8 +280,9 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
   if (!open) return null;
 
   const submit = async (action: 'approve' | 'reject' | 'escalate') => {
-    if (!selectedId || submitting) return;
+    if (!selectedId || submitting || !canActOnApproval) return;
     setSubmitting(action);
+    setConfirmAction(null);
     setErr(null);
     setMsg(null);
     try {
@@ -284,12 +293,16 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
         approved_emergency_ids: (detail?.assignable_emergency_ids as string[] | undefined) ?? [],
       });
       if (res.status >= 400) {
-        setErr(isAdminView ? String(res.data.message ?? `Action failed (HTTP ${res.status})`) : friendlyError(String(res.data.message ?? '')));
+        setErr(
+          isAdminView
+            ? String(res.data.message ?? `Action failed (HTTP ${res.status})`)
+            : friendlyError(String(res.data.message ?? ''))
+        );
       } else {
         const d = res.data.decision as Record<string, unknown> | undefined;
         const alt = d?.next_alternative_hospital as Record<string, unknown> | null | undefined;
         setMsg(
-          `Saved: ${friendlyStatus(String(d?.decision))}.` +
+          `Saved: ${friendlyStatus(String(d?.decision))} (HTTP ${res.status}).` +
             (alt ? ` Next option: ${String(alt.hospital_id)} (${String(alt.distance_km)} km).` : '')
         );
         await loadAll(selectedId);
@@ -304,12 +317,13 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
 
   const handleRequestAlternative = async () => {
     if (!selectedId || submitting) return;
-    const cleanReason = reason.trim() || 'Staff requested another hospital option.';
+    const cleanReason = reason.trim() || 'User requested another hospital recommendation.';
     setSubmitting('replan');
+    setConfirmAction(null);
     setErr(null);
     setMsg(null);
     try {
-      if (detail && String(detail.approval_status) === 'pending') {
+      if (canActOnApproval && detail && String(detail.approval_status) === 'pending') {
         const rj = await postApprovalAction(selectedId, 'reject', {
           reviewer_id: reviewer,
           reason: cleanReason,
@@ -334,7 +348,7 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
       const newExec = rp.data.new_execution as Record<string, unknown> | null | undefined;
       const newHid = rp.data.new_assigned_hospital_id as string | null | undefined;
       if (newExec?.execution_id && newHid) {
-        setMsg(`New hospital found: ${newHid} (replaced ${String(rp.data.previous_hospital_id ?? 'previous')}). Please review and approve.`);
+        setMsg(`New hospital found: ${newHid} (replaced ${String(rp.data.previous_hospital_id ?? 'previous')}). New execution: ${String(newExec.execution_id)} — awaiting approval.`);
         await loadAll(String(newExec.execution_id));
       } else {
         setMsg('No suitable alternative hospital found with available beds and staff.');
@@ -348,20 +362,53 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
     }
   };
 
+  const requestConfirmedAction = (act: 'approve' | 'reject' | 'replan' | 'escalate') => {
+    setErr(null);
+    if (act !== 'replan' && !canActOnApproval) {
+      setErr('Only Administrators and assigned Hospital Administrators can submit final approval, rejection, or external escalation decisions.');
+      return;
+    }
+    if ((act === 'reject' || act === 'escalate') && !reason.trim()) {
+      setErr(`Please enter a decision reason before choosing ${act === 'reject' ? 'Reject Recommendation' : 'Escalate Externally'}.`);
+      return;
+    }
+    if (act === 'escalate' && !authority.trim()) {
+      setErr('Please enter a designated authority before escalating externally.');
+      return;
+    }
+    setConfirmAction(act);
+  };
+
   const comparison = (detail?.hospital_comparison as Array<Record<string, unknown>> | undefined) ?? [];
   const history = (detail?.decision_history as Array<Record<string, unknown>> | undefined) ?? [];
-  const ml = detail?.ml_predictions_focus_hospital as Record<string, unknown> | null | undefined;
+  const infMeta = detail?.inference_metadata as Record<string, unknown> | null | undefined;
+  const emg = detail?.emergency_assessment as Record<string, unknown> | null | undefined;
+  const rpEval = detail?.dynamic_replanning_evaluation as Record<string, unknown> | null | undefined;
+  const rpBackup = rpEval?.backup_hospital as Record<string, unknown> | null | undefined;
   const finalized = detail ? String(detail.approval_status) !== 'pending' : false;
+  const activeComp =
+    comparison.find((h) => String(h.hospital_id) === selectedHospitalId) ?? comparison[0] ?? null;
+  const fmtVal = (v: unknown): string =>
+    v !== undefined && v !== null && v !== '' ? String(v) : 'Data unavailable';
+
+  const confirmLabels: Record<'approve' | 'reject' | 'replan' | 'escalate', string> = {
+    approve: 'Approve Allocation',
+    reject: 'Reject Recommendation',
+    replan: 'Request Replanning',
+    escalate: 'Escalate Externally',
+  };
 
   return (
     <div className="fixed inset-0 z-[70] flex justify-end bg-purple-950/25 backdrop-blur-[2px]" onClick={onClose}>
-      <div className="w-full max-w-2xl h-full overflow-y-auto glass-panel glass-panel-strong border-l border-white/90 p-6 space-y-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div className="w-full max-w-4xl h-full overflow-y-auto glass-panel glass-panel-strong border-l border-white/90 p-6 space-y-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-3 border-b border-purple-900/10 pb-4">
           <div>
             <h2 className="text-xl font-bold text-[#241931] inline-flex items-center gap-2">
               <ShieldCheck className="w-5 h-5 text-[#a78bfa]" /> Approval Required
             </h2>
-            <p className="text-xs text-[#564666]">Review pending cases, compare hospitals, and approve, reject, or escalate externally.</p>
+            <p className="text-xs text-[#564666]">
+              Review confirmed capacity separately from +3h advisory forecasts, compare hospitals, then approve, reject, replan, or escalate.
+            </p>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -395,7 +442,10 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
                   <button
                     key={eid}
                     type="button"
-                    onClick={() => void loadAll(eid)}
+                    onClick={() => {
+                      setConfirmAction(null);
+                      void loadAll(eid);
+                    }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
                       selectedId === eid ? 'bg-[#a78bfa] text-white border-[#a78bfa]' : 'bg-white/75 text-[#4a3a5c] border-white/95'
                     }`}
@@ -410,97 +460,301 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
 
         {detail && (
           <>
-            <div className="rounded-2xl bg-white/72 border border-white/90 p-4 text-xs space-y-1">
-              <div className="font-bold text-[#241931]">
-                {String(detail.emergency_id)} · Status: <span className="text-[#5b3cc4]">{friendlyStatus(String(detail.approval_status))}</span>
+            {/* Case-specific Emergency Context */}
+            <div className="rounded-2xl bg-white/75 border border-white/95 p-4 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-[#241931]">
+                  Emergency <code>{String(detail.emergency_id)}</code> · Ref <code>{String(detail.execution_id)}</code>
+                </div>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-[#a78bfa]/15 text-[#5b3cc4]">
+                  {friendlyStatus(String(detail.approval_status))}
+                </span>
               </div>
-              {ml && (
-                <div>
-                  Hospital <strong>{String(ml.hospital_id)}</strong>: Free Gen <strong>{String(ml.observed_available_general_beds)}</strong> / ICU <strong>{String(ml.observed_available_icu_beds)}</strong> · Expected (+3h): Gen <strong>{String(ml.predicted_occupied_general_beds_plus_3h)}</strong>, ICU <strong>{String(ml.predicted_occupied_icu_beds_plus_3h)}</strong>, Patients <strong>{String(ml.predicted_emergency_arrivals_next_3h)}</strong>
+              {emg && (
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[#4a3a5c]">
+                  <span>Severity: <strong>{String(emg.clinician_confirmed_severity ?? '—')}</strong></span>
+                  <span>Specialty: <strong>{String(emg.required_specialty ?? '—').replace(/_/g, ' ')}</strong></span>
+                  <span>Bed: <strong>{String(emg.required_bed_type ?? '—').toUpperCase()}</strong></span>
+                  <span>Location: <strong>{String(emg.latitude ?? '—')}, {String(emg.longitude ?? '—')}</strong></span>
+                  <span>Ventilator: <strong>{emg.requires_ventilator ? 'Yes' : 'No'}</strong></span>
                 </div>
               )}
-              <div className="text-[#564666]">{String(detail.recommendation_explanation ?? '')}</div>
+              <div className="text-[10px] text-[#6d5b80] flex flex-wrap gap-x-3 gap-y-1">
+                <span>Hospital window: <code>{String(detail.as_of_timestamp_utc ?? '—')}</code></span>
+                {Boolean(infMeta?.predicted_at_utc) && <span>Forecast generated: <code>{String(infMeta?.predicted_at_utc)}</code></span>}
+                {isAdminView && Boolean(infMeta?.source) && <span>Source: <strong>{String(infMeta?.source)}</strong></span>}
+              </div>
+              {Boolean(detail.recommendation_explanation) && (
+                <p className="text-[#564666] pt-1 border-t border-purple-900/10">{String(detail.recommendation_explanation)}</p>
+              )}
             </div>
 
+            {/* 3 Clearly Separated Panels for the SELECTED Hospital (never falls back to another hospital's beds) */}
+            {activeComp && (() => {
+              const hid = String(activeComp.hospital_id ?? '—');
+              const hName = String(activeComp.hospital_name ?? hid);
+              const openGen = activeComp.available_general_beds;
+              const openIcu = activeComp.available_icu_beds;
+              const curGenOcc = activeComp.occupied_general_beds ?? activeComp.current_occupied_general_beds;
+              const curIcuOcc = activeComp.occupied_icu_beds ?? activeComp.current_occupied_icu_beds;
+              const opGen = activeComp.operational_general_beds ?? activeComp.total_general_beds;
+              const opIcu = activeComp.operational_icu_beds ?? activeComp.total_icu_beds;
+              const totGen = activeComp.total_general_beds;
+              const totIcu = activeComp.total_icu_beds;
+              const predGen = activeComp.predicted_occupied_general_beds;
+              const predIcu = activeComp.predicted_occupied_icu_beds;
+              const predEr = activeComp.predicted_emergency_demand_3h;
+              const futGen = activeComp.estimated_future_available_general_beds;
+              const futIcu = activeComp.estimated_future_available_icu_beds;
+              const surge = activeComp.advisory_surge_risk;
+              const isPrimaryRow = comparison[0] && String(comparison[0].hospital_id) === hid;
+              return (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#6d5b80] mr-1">Inspect Hospital:</span>
+                      {comparison.map((row) => {
+                        const rHid = String(row.hospital_id);
+                        const active = rHid === hid;
+                        return (
+                          <button
+                            key={rHid}
+                            type="button"
+                            onClick={() => setSelectedHospitalId(rHid)}
+                            className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold border cursor-pointer transition ${
+                              active
+                                ? 'bg-[#5b3cc4] text-white border-[#5b3cc4] shadow-sm'
+                                : 'bg-white/80 text-[#3f3051] border-purple-900/12 hover:bg-white'
+                            }`}
+                          >
+                            #{String(row.rank)} {rHid} · {fmtVal(row.available_general_beds)}G / {fmtVal(row.available_icu_beds)}I
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <span className="text-[10px] text-[#6d5b80]">
+                      {isPrimaryRow ? 'Recommended (#1)' : 'Alternative'}
+                      {isAdminView && detail?.hospital_comparison_source ? ` · ${String(detail.hospital_comparison_source)}` : ''}
+                    </span>
+                  </div>
+                  <div className="grid sm:grid-cols-3 gap-3 text-xs">
+                    <div className="rounded-2xl bg-emerald-500/8 border border-emerald-500/25 p-3.5 space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">Current Hospital Information</div>
+                      <div className="font-bold text-[#241931] truncate">{hid} · {hName}</div>
+                      <div>Open General: <strong>{fmtVal(openGen)}</strong>{openGen !== undefined && openGen !== null ? ' beds' : ''}</div>
+                      <div>Open ICU: <strong>{fmtVal(openIcu)}</strong>{openIcu !== undefined && openIcu !== null ? ' beds' : ''}</div>
+                      <div>
+                        General Usage:{' '}
+                        <strong>
+                          {curGenOcc !== undefined && opGen !== undefined ? `${String(curGenOcc)} / ${String(opGen)}` : 'Data unavailable'}
+                        </strong>
+                        {totGen !== undefined && totGen !== null && <span className="text-[10px] text-[#564666]"> (Total: {String(totGen)})</span>}
+                      </div>
+                      <div>
+                        ICU Usage:{' '}
+                        <strong>
+                          {curIcuOcc !== undefined && opIcu !== undefined ? `${String(curIcuOcc)} / ${String(opIcu)}` : 'Data unavailable'}
+                        </strong>
+                        {totIcu !== undefined && totIcu !== null && <span className="text-[10px] text-[#564666]"> (Total: {String(totIcu)})</span>}
+                      </div>
+                      <div>Status: <strong>{activeComp.operating_status ? friendlyStatus(String(activeComp.operating_status)) : 'Data unavailable'}</strong></div>
+                    </div>
+                    <div className="rounded-2xl bg-[#a78bfa]/10 border border-[#a78bfa]/30 p-3.5 space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#5b3cc4]">ML Forecasts (+3h Advisory)</div>
+                      <div>Expected Gen Usage: <strong>{fmtVal(predGen)}</strong>{predGen !== undefined && predGen !== null ? ' beds' : ''}</div>
+                      <div>Expected ICU Usage: <strong>{fmtVal(predIcu)}</strong>{predIcu !== undefined && predIcu !== null ? ' beds' : ''}</div>
+                      <div>Expected ER Demand: <strong>{predEr !== undefined && predEr !== null ? `~${String(predEr)} patients` : 'Data unavailable'}</strong></div>
+                      <div>Surge Risk: <strong>{surge ? friendlyStatus(String(surge)) : 'Data unavailable'}</strong></div>
+                      {isAdminView && Boolean(activeComp.feature_hash) && (
+                        <div className="text-[10px] font-mono text-[#6d5b80]">hash: {String(activeComp.feature_hash)}</div>
+                      )}
+                    </div>
+                    <div className="rounded-2xl bg-sky-500/8 border border-sky-500/25 p-3.5 space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-sky-800">Calculated Future Availability</div>
+                      <div>Est. Free Gen (+3h): <strong>{fmtVal(futGen)}</strong>{futGen !== undefined && futGen !== null ? ' beds' : ''}</div>
+                      <div>Est. Free ICU (+3h): <strong>{fmtVal(futIcu)}</strong>{futIcu !== undefined && futIcu !== null ? ' beds' : ''}</div>
+                      <p className="text-[10px] text-[#564666] pt-1">
+                        Advisory estimate only — never replaces confirmed open capacity.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {rpBackup && (
+              <div className="rounded-2xl bg-white/70 border border-purple-400/25 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong>Pre-verified Backup:</strong> {String(rpBackup.hospital_id)} ({String(rpBackup.distance_km ?? '—')} km
+                  {typeof rpBackup.distance_delta_km === 'number' && `, ${rpBackup.distance_delta_km >= 0 ? '+' : ''}${rpBackup.distance_delta_km.toFixed(1)} km`})
+                </span>
+                <span className="text-[10px] font-semibold text-[#5b3cc4]">{friendlyStatus(String(rpEval?.status ?? ''))}</span>
+              </div>
+            )}
+
+            {/* Full Hospital-Specific Comparison Table (Exact Bed Counts & Occupancy — Click Row to Inspect) */}
             {comparison.length > 0 && (
-              <div className="rounded-2xl bg-white/72 border border-white/90 p-4 overflow-x-auto">
-                <div className="text-xs font-bold uppercase tracking-wider text-[#6d5b80] mb-2">Hospital Comparison</div>
-                <table className="w-full text-left text-xs border-collapse">
+              <div className="rounded-2xl bg-white/75 border border-white/95 p-4 overflow-x-auto space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold uppercase tracking-wider text-[#6d5b80]">
+                    Hospital Comparison ({comparison.length} Ranked · Click row to inspect)
+                  </div>
+                  <span className="text-[10px] text-[#6d5b80]">
+                    Actual capacity from each hospital&apos;s own record
+                  </span>
+                </div>
+                <table className="w-full text-left text-[11px] border-collapse min-w-[780px]">
                   <thead>
-                    <tr className="border-b border-purple-900/10 text-[#6d5b80]">
-                      <th className="py-1 pr-2">Rank</th>
-                      <th className="py-1 pr-2">Hospital</th>
-                      <th className="py-1 pr-2">Distance</th>
-                      <th className="py-1 pr-2">Match</th>
-                      <th className="py-1">Score</th>
+                    <tr className="border-b border-purple-900/12 text-[#6d5b80] uppercase text-[10px]">
+                      <th className="py-1.5 pr-2">Hospital</th>
+                      <th className="py-1.5 px-1.5 bg-slate-500/6">Total General</th>
+                      <th className="py-1.5 px-1.5 bg-slate-500/6">Occupied General</th>
+                      <th className="py-1.5 px-1.5 bg-emerald-500/10">Open General</th>
+                      <th className="py-1.5 px-1.5 bg-slate-500/6">Total ICU</th>
+                      <th className="py-1.5 px-1.5 bg-slate-500/6">Occupied ICU</th>
+                      <th className="py-1.5 px-1.5 bg-emerald-500/10">Open ICU</th>
+                      <th className="py-1.5 px-1.5 bg-[#a78bfa]/10">Pred Gen/ICU</th>
+                      <th className="py-1.5 px-1.5">Dist</th>
+                      <th className="py-1.5 pl-1.5">Score</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-purple-900/6">
-                    {comparison.map((h) => (
-                      <tr key={String(h.hospital_id)}>
-                        <td className="py-1.5 pr-2 font-bold">#{String(h.rank)}</td>
-                        <td className="py-1.5 pr-2 font-semibold">{String(h.hospital_id)}</td>
-                        <td className="py-1.5 pr-2">{String(h.distance_km)} km</td>
-                        <td className="py-1.5 pr-2">{friendlyStatus(String(h.compatibility_status))}</td>
-                        <td className="py-1.5">{String(h.total_score)}</td>
-                      </tr>
-                    ))}
+                  <tbody className="divide-y divide-purple-900/8 text-[#241931]">
+                    {comparison.map((h) => {
+                      const hid = String(h.hospital_id);
+                      const isSelected = activeComp && String(activeComp.hospital_id) === hid;
+                      const totG = h.operational_general_beds ?? h.total_general_beds;
+                      const occG = h.occupied_general_beds ?? h.current_occupied_general_beds;
+                      const totI = h.operational_icu_beds ?? h.total_icu_beds;
+                      const occI = h.occupied_icu_beds ?? h.current_occupied_icu_beds;
+                      return (
+                        <tr
+                          key={hid}
+                          onClick={() => setSelectedHospitalId(hid)}
+                          title={String(h.ranking_explanation ?? 'Click to inspect hospital details')}
+                          className={`cursor-pointer transition ${isSelected ? 'bg-[#a78bfa]/18 font-semibold' : 'hover:bg-[#a78bfa]/8'}`}
+                        >
+                          <td className="py-2 pr-2 whitespace-nowrap">
+                            #{String(h.rank)} {hid}
+                            {Boolean(h.hospital_name) && (
+                              <div className="text-[10px] font-normal text-[#564666] max-w-[160px] truncate">{String(h.hospital_name)}</div>
+                            )}
+                          </td>
+                          <td className="py-2 px-1.5 bg-slate-500/4 whitespace-nowrap">{fmtVal(totG)}</td>
+                          <td className="py-2 px-1.5 bg-slate-500/4 whitespace-nowrap">{fmtVal(occG)}</td>
+                          <td className="py-2 px-1.5 bg-emerald-500/8 whitespace-nowrap font-bold text-emerald-800">{fmtVal(h.available_general_beds)}</td>
+                          <td className="py-2 px-1.5 bg-slate-500/4 whitespace-nowrap">{fmtVal(totI)}</td>
+                          <td className="py-2 px-1.5 bg-slate-500/4 whitespace-nowrap">{fmtVal(occI)}</td>
+                          <td className="py-2 px-1.5 bg-emerald-500/8 whitespace-nowrap font-bold text-emerald-800">{fmtVal(h.available_icu_beds)}</td>
+                          <td className="py-2 px-1.5 bg-[#a78bfa]/6 whitespace-nowrap">
+                            {h.predicted_occupied_general_beds !== undefined && h.predicted_occupied_icu_beds !== undefined
+                              ? `${String(h.predicted_occupied_general_beds)} / ${String(h.predicted_occupied_icu_beds)}`
+                              : 'Data unavailable'}
+                          </td>
+                          <td className="py-2 px-1.5 whitespace-nowrap">{fmtVal(h.distance_km)} km</td>
+                          <td className="py-2 pl-1.5 whitespace-nowrap">{fmtVal(h.total_score)}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
 
-            <div className="rounded-2xl bg-white/72 border border-white/90 p-4 space-y-3 text-xs">
+            {/* Approval Decision Controls */}
+            <div className="rounded-2xl bg-white/75 border border-white/95 p-4 space-y-3 text-xs">
+              <div className="font-bold uppercase tracking-wider text-[#6d5b80]">Human Approval Decision</div>
+              {!canActOnApproval && (
+                <div className="rounded-xl bg-sky-500/10 border border-sky-400/30 px-3 py-2 text-[11px] text-sky-900">
+                  You can review all details, compare hospitals, and click <strong>Request Replanning</strong> for alternatives. Final approval, rejection, and external escalation require an Administrator or Hospital Administrator.
+                </div>
+              )}
               <div className="grid sm:grid-cols-2 gap-2">
                 <div>
                   <label className="block font-semibold text-[#4a3a5c] mb-1">Human Reviewer ID</label>
-                  <input value={reviewer} onChange={(e) => setReviewer(e.target.value)} className="w-full rounded-xl bg-white border border-purple-900/10 px-3 py-1.5" />
+                  <input value={reviewer} onChange={(e) => setReviewer(e.target.value)} disabled={!canActOnApproval} className="w-full rounded-xl bg-white border border-purple-900/10 px-3 py-1.5 disabled:opacity-60" />
                 </div>
                 <div>
-                  <label className="block font-semibold text-[#4a3a5c] mb-1">Authority (for Escalate External)</label>
-                  <input value={authority} onChange={(e) => setAuthority(e.target.value)} className="w-full rounded-xl bg-white border border-purple-900/10 px-3 py-1.5" />
+                  <label className="block font-semibold text-[#4a3a5c] mb-1">Authority (for Escalate Externally)</label>
+                  <input value={authority} onChange={(e) => setAuthority(e.target.value)} disabled={!canActOnApproval} className="w-full rounded-xl bg-white border border-purple-900/10 px-3 py-1.5 disabled:opacity-60" />
                 </div>
               </div>
               <div>
                 <label className="block font-semibold text-[#4a3a5c] mb-1">Decision Reason (required for Reject / Escalate)</label>
-                <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Enter clinical or operational reason…" className="w-full rounded-xl bg-white border border-purple-900/10 px-3 py-1.5" />
+                <input value={reason} onChange={(e) => setReason(e.target.value)} disabled={!canActOnApproval} placeholder="Enter clinical or operational reason…" className="w-full rounded-xl bg-white border border-purple-900/10 px-3 py-1.5 disabled:opacity-60" />
               </div>
+
+              {confirmAction && (
+                <div className="rounded-xl bg-[#a78bfa]/12 border border-[#a78bfa]/40 p-3 space-y-2">
+                  <div className="font-bold text-[#241931]">
+                    Confirm: {confirmLabels[confirmAction]}
+                  </div>
+                  <p className="text-[11px] text-[#4a3a5c]">
+                    Case <strong>{String(detail.emergency_id)}</strong> · Hospital{' '}
+                    <strong>{String(comparison[0]?.hospital_id ?? 'None')}</strong> · Reviewer <strong>{reviewer}</strong>.
+                    {reason.trim() ? ` Reason: "${reason.trim()}"` : ''} No bed is reserved or ambulance dispatched automatically.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(submitting)}
+                      onClick={() => {
+                        if (confirmAction === 'replan') {
+                          void handleRequestAlternative();
+                        } else {
+                          void submit(confirmAction);
+                        }
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#5b3cc4] text-white font-semibold hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                    >
+                      Confirm & Submit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAction(null)}
+                      className="px-3.5 py-1.5 rounded-lg bg-white text-[#4a3a5c] font-semibold border border-purple-900/15 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  disabled={finalized || !detail.can_approve || Boolean(submitting)}
-                  onClick={() => void submit('approve')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500/15 text-emerald-700 font-semibold disabled:opacity-45 cursor-pointer"
+                  disabled={!canActOnApproval || finalized || !detail.can_approve || Boolean(submitting)}
+                  onClick={() => requestConfirmedAction('approve')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-45 cursor-pointer"
                 >
                   {submitting === 'approve' ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
-                  Approve
+                  Approve Allocation
                 </button>
                 <button
                   type="button"
-                  disabled={finalized || Boolean(submitting)}
-                  onClick={() => void submit('reject')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-500/15 text-rose-700 font-semibold disabled:opacity-45 cursor-pointer"
+                  disabled={!canActOnApproval || finalized || Boolean(submitting)}
+                  onClick={() => requestConfirmedAction('reject')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700 disabled:opacity-45 cursor-pointer"
                 >
                   {submitting === 'reject' ? <Loader2 className="w-4 h-4 animate-spin" /> : <XCircle className="w-4 h-4" />}
-                  Reject
+                  Reject Recommendation
                 </button>
                 <button
                   type="button"
                   disabled={Boolean(submitting)}
-                  onClick={() => void handleRequestAlternative()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#a78bfa]/20 text-[#5b3cc4] font-semibold disabled:opacity-45 cursor-pointer"
+                  onClick={() => requestConfirmedAction('replan')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7c5cd6] text-white font-semibold hover:bg-[#6a4bc2] disabled:opacity-45 cursor-pointer"
                 >
                   {submitting === 'replan' ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-                  Request Another Hospital
+                  Request Replanning
                 </button>
                 <button
                   type="button"
-                  disabled={finalized || Boolean(submitting)}
-                  onClick={() => void submit('escalate')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500/15 text-amber-800 font-semibold disabled:opacity-45 cursor-pointer"
+                  disabled={!canActOnApproval || finalized || Boolean(submitting)}
+                  onClick={() => requestConfirmedAction('escalate')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 text-white font-semibold hover:bg-amber-600 disabled:opacity-45 cursor-pointer"
                 >
                   {submitting === 'escalate' ? <Loader2 className="w-4 h-4 animate-spin" /> : <AlertTriangle className="w-4 h-4" />}
-                  Escalate External
+                  Escalate Externally
                 </button>
               </div>
             </div>

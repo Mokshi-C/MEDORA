@@ -596,6 +596,16 @@ def make_nodes(deps: Optional[OrchestratorDependencies] = None) -> Dict[str, Cal
         resumed_at = d.clock_fn().astimezone(timezone.utc)
         decision = HumanApprovalDecision.model_validate(raw_response)
 
+        # LangGraph replays the interrupt node on resume; if paused_at_utc was not persisted
+        # prior to interrupt(), prevent the replay start clock (a few ms after request entry)
+        # from falsely rejecting a valid decision captured just before invoking resume.
+        if (
+            state.get("paused_at_utc") is None
+            and paused_at > decision.decided_at_utc
+            and (paused_at - decision.decided_at_utc).total_seconds() <= 5.0
+        ):
+            paused_at = decision.decided_at_utc
+
         # Only exempt historical synthetic snapshot age from wall-clock comparison
         # when explicitly configured with max_report_age_minutes == 0.
         # Live hospital data and pause-window checks remain 100% strictly enforced.

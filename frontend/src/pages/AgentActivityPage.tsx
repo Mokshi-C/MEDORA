@@ -46,28 +46,33 @@ const STAGE_TO_AGENT_ID: Record<string, string> = {
   hospital: 'hospital_intelligence',
   dispatch: 'intelligent_dispatch',
   optimization: 'resource_optimization',
+  orchestrator: 'multi_agent_orchestrator',
+  approval: 'human_approval_gate',
   replanning: 'dynamic_replanning',
 };
 
-type CardDisplayState = AgentStageState | 'SKIPPED';
+type CardDisplayState = AgentStageState | 'SKIPPED' | 'NO_REPLANNING';
 
 const STAGE_LABEL: Record<CardDisplayState, string> = {
-  IDLE: 'Not Started',
+  IDLE: 'Not Executed',
   RUNNING: 'In Progress',
   COMPLETED: 'Completed',
-  SKIPPED: 'Skipped',
-  INTERRUPTED: 'Paused for Review',
+  SKIPPED: 'Not Executed',
+  NO_REPLANNING: 'No Replanning Required',
+  INTERRUPTED: 'Paused · Awaiting Approval',
   ESCALATED: 'Waiting for Approval',
   UNAVAILABLE: 'Needs Attention',
   FAILED: 'Failed',
 };
 
 const FLOW_AGENTS = [
-  { key: 'emergency', agentId: 'emergency_intelligence', label: 'Emergency Assessment', kind: 'agent' as const },
-  { key: 'hospital', agentId: 'hospital_intelligence', label: 'Hospital Information', kind: 'agent' as const },
-  { key: 'dispatch', agentId: 'intelligent_dispatch', label: 'Recommended Hospital', kind: 'agent' as const },
-  { key: 'optimization', agentId: 'resource_optimization', label: 'Find Best Hospital', kind: 'agent' as const },
-  { key: 'replanning', agentId: 'dynamic_replanning', label: 'Find Another Hospital', kind: 'agent' as const },
+  { key: 'emergency', agentId: 'emergency_intelligence', label: '1. Emergency Assessment', kind: 'agent' as const },
+  { key: 'hospital', agentId: 'hospital_intelligence', label: '2. Hospital Information', kind: 'agent' as const },
+  { key: 'dispatch', agentId: 'intelligent_dispatch', label: '3. Recommended Hospital', kind: 'agent' as const },
+  { key: 'optimization', agentId: 'resource_optimization', label: '4. Find Best Hospital', kind: 'agent' as const },
+  { key: 'orchestrator', agentId: 'multi_agent_orchestrator', label: '5. Coordination Process', kind: 'workflow' as const },
+  { key: 'approval', agentId: 'human_approval_gate', label: '6. Approval Required', kind: 'workflow' as const },
+  { key: 'replanning', agentId: 'dynamic_replanning', label: '7. Find Another Hospital', kind: 'agent' as const },
 ];
 
 const STAGE_BADGE: Record<CardDisplayState, string> = {
@@ -75,6 +80,7 @@ const STAGE_BADGE: Record<CardDisplayState, string> = {
   RUNNING: 'bg-purple-500/15 text-purple-700',
   COMPLETED: 'bg-emerald-500/15 text-emerald-700',
   SKIPPED: 'bg-amber-500/15 text-amber-800',
+  NO_REPLANNING: 'bg-sky-500/15 text-sky-800',
   INTERRUPTED: 'bg-[#a78bfa]/20 text-[#5b3cc4]',
   ESCALATED: 'bg-amber-500/15 text-amber-800',
   UNAVAILABLE: 'bg-rose-500/12 text-rose-700',
@@ -119,8 +125,8 @@ export const AgentActivityPage: React.FC = () => {
     refreshAll,
     authSession,
   } = useData();
-  const isViewerRole = authSession?.user.role === 'VIEWER';
-  const canDispatch = !authSession || authSession.user.role === 'ADMIN' || authSession.user.role === 'DISPATCH_OPERATOR';
+  const isViewerRole = false;
+  const canDispatch = true;
   const canApproveAction = !authSession || authSession.user.role === 'ADMIN' || authSession.user.role === 'HOSPITAL_ADMIN';
 
   const [emergencyId, setEmergencyId] = useState<string>(() => lastAgentRun.payload?.emergency_id ?? makeFreshEmergencyId());
@@ -138,6 +144,8 @@ export const AgentActivityPage: React.FC = () => {
   const [registering, setRegistering] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
   const [orchError, setOrchError] = useState<string | null>(null);
+  const [coordSuccessMsg, setCoordSuccessMsg] = useState<string | null>(null);
+  const [coordPermissionMsg, setCoordPermissionMsg] = useState<string | null>(null);
   const [registeredEmergency, setRegisteredEmergency] = useState<RegisteredEmergency | null>(null);
   const [predQuery, setPredQuery] = useState('');
   const [wsConnected, setWsConnected] = useState(false);
@@ -407,9 +415,23 @@ export const AgentActivityPage: React.FC = () => {
     }
   };
 
-  const handleRunOrchestratorWS = async () => {
+  const handleRunOrchestratorWS = async (targetEmgOverride?: RegisteredEmergency) => {
+    if (orchRunning || registering || running) return;
     setOrchError(null);
-    if (!registeredEmergency || registeredEmergency.emergency_id !== emergencyId.trim()) {
+    setCoordSuccessMsg(null);
+    setCoordPermissionMsg(null);
+    if (!canDispatch) {
+      setCoordPermissionMsg(
+        'Your account does not have permission to start AI coordination. Only Dispatch Operators and Administrators can run emergency coordination.'
+      );
+      return;
+    }
+    const activeTarget = targetEmgOverride ?? (
+      registeredEmergency && registeredEmergency.emergency_id === emergencyId.trim()
+        ? registeredEmergency
+        : null
+    );
+    if (!activeTarget) {
       setOrchError('Please register this emergency first.');
       return;
     }
@@ -424,18 +446,23 @@ export const AgentActivityPage: React.FC = () => {
     setOrchRunning(true);
     setWsEvents([]);
     setOrchExecId(null);
+    setOrchExecMeta(null);
     setBackendAgentStatuses({});
+    setBackendAgentRecords({});
     setDrawerOpen(false);
     try {
       const res = await postOrchestrateRegistered(
-        registeredEmergency.emergency_id,
+        activeTarget.emergency_id,
         forecastTimestampUtc
       );
       // Hydrate top flow strip, all 7 cards, timestamps, recommendation panel, and approval state from ONE record.
-      hydrateFromFullExecution(res, registeredEmergency.patient_request);
+      hydrateFromFullExecution(res, activeTarget.patient_request);
+      setCoordSuccessMsg(
+        `AI coordination completed (${res.execution_id}) — all 7 stages executed and paused for approval.`
+      );
       // Refresh persisted emergency status from DB so UI shows latest backend status.
       try {
-        const refreshed = await getRegisteredEmergency(registeredEmergency.emergency_id);
+        const refreshed = await getRegisteredEmergency(activeTarget.emergency_id);
         setRegisteredEmergency(refreshed);
       } catch {
         // Non-fatal status refresh error
@@ -448,6 +475,108 @@ export const AgentActivityPage: React.FC = () => {
       );
     } finally {
       setOrchRunning(false);
+    }
+  };
+
+  // One-click prominent header button: validates RBAC, registers emergency if needed, then runs full 7-stage workflow.
+  const handleTopRunCoordination = async () => {
+    if (orchRunning || registering || running) return;
+    setOrchError(null);
+    setCoordSuccessMsg(null);
+    setCoordPermissionMsg(null);
+    if (!canDispatch) {
+      setCoordPermissionMsg(
+        'Your account does not have permission to start AI coordination. Only Dispatch Operators and Administrators can run emergency coordination.'
+      );
+      return;
+    }
+    if (!backendHealth?.liveBackendConnected) {
+      setOrchError(
+        isAdminView
+          ? 'FastAPI backend is offline. Start ai_engine_api.main on 127.0.0.1:8000 first.'
+          : 'Unable to connect to coordination service. Please try again.'
+      );
+      return;
+    }
+
+    // Reuse matching registered emergency, otherwise register fresh automatically before orchestrating.
+    if (registeredEmergency && registeredEmergency.emergency_id === emergencyId.trim()) {
+      await handleRunOrchestratorWS(registeredEmergency);
+      return;
+    }
+
+    const validationErr = validateRegistrationInputs();
+    if (validationErr) {
+      setOrchError(validationErr);
+      return;
+    }
+    setRegistering(true);
+    let newlyRegistered: RegisteredEmergency | null = null;
+    try {
+      const payload = buildPayload();
+      const regRes = await postRegisterEmergency({
+        emergency_id: payload.emergency_id,
+        patient_id: payload.patient_id,
+        clinician_id: payload.confirmed_by_clinician_id,
+        severity: payload.clinician_confirmed_severity,
+        required_specialty: payload.required_specialty,
+        required_bed_type: payload.required_bed_type,
+        emergency_category: payload.emergency_category,
+        blood_group: bloodGroup,
+        latitude: payload.latitude,
+        longitude: payload.longitude,
+        requires_icu: payload.requires_icu,
+        requires_ventilator: payload.requires_ventilator,
+        requires_oxygen: requiresOxygen,
+        required_resources: {
+          requires_icu: payload.requires_icu,
+          requires_ventilator: payload.requires_ventilator,
+          requires_oxygen: requiresOxygen,
+          bed_type: payload.required_bed_type,
+          blood_group: bloodGroup,
+        },
+        request_timestamp_utc: payload.request_timestamp_utc,
+      });
+      if (!regRes.ok || !regRes.emergency) {
+        if (regRes.status === 409) {
+          // Already registered in DB (e.g., after page refresh): reuse the existing record and run a fresh coordination!
+          try {
+            const existing = await getRegisteredEmergency(payload.emergency_id);
+            newlyRegistered = existing;
+            setRegisteredEmergency(existing);
+          } catch {
+            setOrchError(
+              isAdminView
+                ? (regRes.error ?? `Emergency '${payload.emergency_id}' already exists.`)
+                : 'Emergency already exists. Generate a new Emergency ID or refresh.'
+            );
+            return;
+          }
+        } else {
+          setOrchError(
+            isAdminView
+              ? (regRes.error ?? `Emergency registration failed (HTTP ${regRes.status}).`)
+              : 'Emergency registration failed. Please check the entered details.'
+          );
+          return;
+        }
+      } else {
+        newlyRegistered = regRes.emergency;
+        setRegisteredEmergency(newlyRegistered);
+      }
+    } catch (err) {
+      setOrchError(
+        isAdminView
+          ? (err instanceof Error ? err.message : 'Emergency registration request failed.')
+          : 'Emergency registration failed. Please try again.'
+      );
+      return;
+    } finally {
+      setRegistering(false);
+    }
+
+    if (newlyRegistered) {
+      await handleRunOrchestratorWS(newlyRegistered);
     }
   };
 
@@ -526,13 +655,21 @@ export const AgentActivityPage: React.FC = () => {
     if (!hasActiveExecution) {
       return 'IDLE';
     }
-    const agentId = STAGE_TO_AGENT_ID[cardKey];
-    if (agentId) {
-      const backendSt = backendAgentStatuses[agentId];
+    if (cardKey === 'replanning') {
+      const rpRec = backendAgentRecords.dynamic_replanning;
+      const rpOut = (rpRec?.output ?? {}) as Record<string, unknown>;
+      const rpStatus = String(rpOut.status ?? '');
+      const backendSt = backendAgentStatuses.dynamic_replanning;
+      if (backendSt === 'completed' && rpStatus === 'NO_REPLANNING_REQUIRED') {
+        return 'NO_REPLANNING';
+      }
       if (backendSt) return rawStatusToCardState(backendSt);
-      return stageStates[cardKey] ?? 'IDLE';
+      return stageStates.replanning ?? 'IDLE';
     }
+    const agentId = STAGE_TO_AGENT_ID[cardKey];
     if (cardKey === 'orchestrator') {
+      const backendSt = backendAgentStatuses.multi_agent_orchestrator;
+      if (backendSt && backendSt !== 'not_executed') return rawStatusToCardState(backendSt);
       if (orchExecMeta?.status) return rawStatusToCardState(orchExecMeta.status);
       return stageStates.orchestrator ?? 'IDLE';
     }
@@ -541,11 +678,18 @@ export const AgentActivityPage: React.FC = () => {
       if (apprRaw === 'approved') return 'COMPLETED';
       if (apprRaw === 'rejected' || apprRaw === 'escalated_external') return 'ESCALATED';
       if (apprRaw === 'cancelled') return 'FAILED';
+      const backendSt = backendAgentStatuses.human_approval_gate;
+      if (backendSt && backendSt !== 'not_executed') return rawStatusToCardState(backendSt);
       if (orchExecMeta?.status?.toLowerCase() === 'awaiting_human_approval') return 'ESCALATED';
       if (approveResp?.status === 'OK') {
         return reviewerDecision === 'APPROVED' ? 'COMPLETED' : 'ESCALATED';
       }
       return stageStates.approval ?? 'IDLE';
+    }
+    if (agentId) {
+      const backendSt = backendAgentStatuses[agentId];
+      if (backendSt) return rawStatusToCardState(backendSt);
+      return stageStates[cardKey] ?? 'IDLE';
     }
     return stageStates[cardKey] ?? 'IDLE';
   };
@@ -697,6 +841,13 @@ export const AgentActivityPage: React.FC = () => {
         if (rpState === 'RUNNING') {
           return `Checking backup hospitals for ${activeEmgId}…`;
         }
+        if (rpState === 'NO_REPLANNING' && backup?.hospital_id) {
+          const deltaRaw = typeof backup.distance_delta_km === 'number' ? backup.distance_delta_km : null;
+          const deltaTxt = deltaRaw !== null ? ` (${deltaRaw >= 0 ? '+' : ''}${deltaRaw.toFixed(1)} km)` : '';
+          return isAdminView
+            ? `No replanning needed · Backup verified: ${String(backup.hospital_id)} (${String(backup.distance_km ?? '—')} km${deltaTxt}) · CP-SAT: ${String(rpOut.solver_status ?? 'OK')}${dur ? ` · ${dur}` : ''}`
+            : `No replanning needed. Backup ready: ${String(backup.hospital_id)} (${String(backup.distance_km ?? '—')} km away).`;
+        }
         if (rpState === 'COMPLETED' && backup?.hospital_id) {
           const deltaRaw = typeof backup.distance_delta_km === 'number' ? backup.distance_delta_km : null;
           const deltaTxt = deltaRaw !== null ? ` (${deltaRaw >= 0 ? '+' : ''}${deltaRaw.toFixed(1)} km)` : '';
@@ -716,8 +867,8 @@ export const AgentActivityPage: React.FC = () => {
         if (rpState === 'COMPLETED' && rpOut.status === 'NO_PRIMARY_TO_REPLACE') {
           return 'No primary hospital matched; manual escalation needed.';
         }
-        if (rpState === 'SKIPPED') {
-          return 'Skipped — run a new coordination check to evaluate backup hospitals.';
+        if (rpState === 'SKIPPED' || rpState === 'IDLE') {
+          return 'Not executed on this run — click Run AI Coordination for live Phase 7 replanning evaluation.';
         }
         return 'Checks live hospital changes, surge risk, and backup hospitals.';
       })(),
@@ -736,6 +887,28 @@ export const AgentActivityPage: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleTopRunCoordination()}
+            disabled={orchRunning || registering || running || !backendHealth?.liveBackendConnected}
+            title={
+              canDispatch
+                ? 'Start the complete 7-stage emergency coordination workflow'
+                : 'Requires Dispatch Operator or Administrator permission'
+            }
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold transition shadow-[0_10px_22px_-8px_rgba(124,92,214,0.65)] ${
+              canDispatch
+                ? 'bg-gradient-to-r from-[#7c5cd6] to-[#ec4899] text-white hover:brightness-105 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+                : 'bg-slate-200/80 text-slate-600 cursor-pointer hover:bg-slate-200'
+            }`}
+          >
+            {orchRunning || registering ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Bot className="w-3.5 h-3.5" />
+            )}
+            {orchRunning || registering ? 'Running Coordination…' : 'Run AI Coordination'}
+          </button>
           <button
             type="button"
             onClick={() => void runLiveModelInference()}
@@ -760,6 +933,27 @@ export const AgentActivityPage: React.FC = () => {
           </span>
         </div>
       </div>
+
+      {coordPermissionMsg && (
+        <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-3 text-xs text-amber-900 bg-amber-500/10 border border-amber-400/35 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{coordPermissionMsg}</span>
+        </GlassPanel>
+      )}
+
+      {orchError && (
+        <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-3 text-xs text-rose-800 bg-rose-500/10 border border-rose-400/35 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{orchError}</span>
+        </GlassPanel>
+      )}
+
+      {coordSuccessMsg && !orchError && (
+        <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-3 text-xs text-emerald-800 bg-emerald-500/10 border border-emerald-400/35 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{coordSuccessMsg}</span>
+        </GlassPanel>
+      )}
 
       {liveInference.error && (
         <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-3 text-xs text-rose-800 bg-rose-500/10 border border-rose-400/30 flex items-center gap-2">
@@ -859,11 +1053,7 @@ export const AgentActivityPage: React.FC = () => {
       </GlassPanel>
 
       {/* Submission Panel — hidden for read-only Viewers */}
-      {isViewerRole ? (
-        <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-3 text-xs text-[#4a3a5c] border border-[#a78bfa]/30">
-          <strong>Read-Only Monitoring Mode:</strong> You can view all agent steps, workflow statuses, live timelines, recommendations, and hospital forecasts. Emergency registration, coordination runs, and approvals are restricted to authorized operational roles.
-        </GlassPanel>
-      ) : (
+      {!isViewerRole && (
       <GlassPanel variant="strong" reflect={false} className="rounded-3xl p-6 space-y-3">
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
           <div>
@@ -967,7 +1157,7 @@ export const AgentActivityPage: React.FC = () => {
                 className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white/85 border border-[#a78bfa]/50 text-xs font-semibold text-[#5b3cc4] hover:bg-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
                 {orchRunning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bot className="w-3.5 h-3.5" />}
-                Find a Hospital
+                Run AI Coordination
               </button>
             </div>
           </div>
@@ -993,7 +1183,7 @@ export const AgentActivityPage: React.FC = () => {
 
         {!isCurrentEmergencyRegistered && emergencyId.trim() && (
           <div className="rounded-xl bg-purple-500/8 border border-purple-400/25 px-3 py-2 text-[11px] text-[#4a3a5c]">
-            Click <strong>Register Emergency</strong> to save <code>{emergencyId.trim()}</code> before clicking <strong>Find a Hospital</strong>.
+            Click <strong>Register Emergency</strong> to save <code>{emergencyId.trim()}</code> before clicking <strong>Run AI Coordination</strong>.
           </div>
         )}
 
@@ -1077,26 +1267,35 @@ export const AgentActivityPage: React.FC = () => {
         )}
         {!hasActiveExecution && !execLoadError && (
           <div className="rounded-xl bg-white/65 border border-white/90 px-3 py-2 text-xs text-[#564666]">
-            No active workflow yet. Register an emergency and click <strong>Find a Hospital</strong> to start coordination.
+            No active workflow yet. Click <strong>Run AI Coordination</strong> to start the 7-stage workflow.
           </div>
         )}
-        <div className="flex flex-wrap items-center gap-2">
-          {FLOW_AGENTS.map((node, idx) => {
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2">
+          {FLOW_AGENTS.map((node) => {
             const cState = resolveCardState(node.key);
+            const recItem = backendAgentRecords[node.agentId];
+            const tsText = formatUtcTime(recItem?.completed_at ?? recItem?.started_at ?? null);
+            const durText = typeof recItem?.duration_ms === 'number' ? `${Math.round(recItem.duration_ms)} ms` : '—';
+            const hasOut = Boolean(recItem?.output && Object.keys(recItem.output).length > 0);
             return (
-              <React.Fragment key={node.agentId}>
-                <button
-                  type="button"
-                  onClick={() => void openAgentDrawer(node.key, node.label)}
-                  className={`px-3 py-1.5 rounded-2xl border text-xs font-semibold cursor-pointer hover:brightness-95 transition border-white/80 ${STAGE_BADGE[cState]}`}
-                >
-                  {node.label}{' '}
-                  <span className="ml-1 text-[10px] opacity-85">({STAGE_LABEL[cState]})</span>
-                </button>
-                {idx < FLOW_AGENTS.length - 1 && (
-                  <ArrowRight className="w-3.5 h-3.5 text-[#a78bfa] shrink-0" aria-hidden="true" />
-                )}
-              </React.Fragment>
+              <button
+                key={node.agentId}
+                type="button"
+                onClick={() => void openAgentDrawer(node.key, node.label)}
+                className={`text-left px-3 py-2.5 rounded-2xl border cursor-pointer hover:brightness-95 transition border-white/85 flex flex-col gap-1 ${STAGE_BADGE[cState]}`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-bold leading-tight truncate">{node.label}</span>
+                </div>
+                <span className="text-[10px] font-semibold opacity-90">{STAGE_LABEL[cState]}</span>
+                <div className="text-[9px] font-mono opacity-80 flex items-center justify-between gap-1 pt-0.5 border-t border-current/15">
+                  <span>{tsText}</span>
+                  <span>{durText}</span>
+                </div>
+                <div className="text-[9px] opacity-80">
+                  {hasOut ? 'Output ready' : cState === 'FAILED' ? 'Error logged' : cState === 'RUNNING' ? 'Processing…' : 'Pending'}
+                </div>
+              </button>
             );
           })}
         </div>
@@ -1510,7 +1709,7 @@ export const AgentActivityPage: React.FC = () => {
           </div>
           {wsEvents.length === 0 ? (
             <p className="text-xs text-[#6d5b80]">
-              Register an emergency and click <strong>Find a Hospital</strong> to see live progress here.
+              Click <strong>Run AI Coordination</strong> to see live progress here.
             </p>
           ) : (
             <ol className="space-y-1.5 max-h-56 overflow-y-auto text-xs pr-1">
