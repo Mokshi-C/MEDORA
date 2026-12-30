@@ -264,11 +264,37 @@ export async function postDynamicReplanning(
   return (await res.json()) as APIEnvelope<{ result: Record<string, unknown> }>;
 }
 
+export interface PredictionDeltaEntry {
+  current: number;
+  previous: number | null;
+  delta: number | null;
+}
+
+export interface HospitalInferenceDelta {
+  feature_hash: string;
+  override_applied?: boolean;
+  general_beds: PredictionDeltaEntry;
+  icu_beds: PredictionDeltaEntry;
+  emergency_demand: PredictionDeltaEntry;
+}
+
+export interface InferenceMetadata {
+  source: 'LIVE_XGBOOST' | 'SNAPSHOT_JSON';
+  as_of_timestamp_utc?: string | null;
+  predicted_at_utc?: string | null;
+  inference_duration_ms?: number | null;
+  hospital_count?: number;
+  override_adjusted_hospitals?: string[];
+  prediction_deltas?: Record<string, HospitalInferenceDelta>;
+  is_synthetic_data?: boolean;
+  is_confirmed_availability?: boolean;
+}
+
 export async function postHospitalIntelligence(
   asOfUtc?: string,
-  liveInference = false,
+  liveInference = true,
   signal?: AbortSignal
-): Promise<APIEnvelope<{ report: HospitalIntelligenceReport }>> {
+): Promise<APIEnvelope<{ report: HospitalIntelligenceReport; inference_metadata?: InferenceMetadata }>> {
   const url = `${API_BASE_URL.replace(/\/$/, '')}/ai/hospital-intelligence?live_inference=${liveInference}`;
   const bodyPayload: Record<string, unknown> = { max_resource_staleness_minutes: 0 };
   if (asOfUtc) bodyPayload.as_of_timestamp_utc = asOfUtc;
@@ -282,7 +308,7 @@ export async function postHospitalIntelligence(
     },
     liveInference ? 60000 : 12000
   );
-  return (await res.json()) as APIEnvelope<{ report: HospitalIntelligenceReport }>;
+  return (await res.json()) as APIEnvelope<{ report: HospitalIntelligenceReport; inference_metadata?: InferenceMetadata }>;
 }
 
 export async function postWorkflowStart(

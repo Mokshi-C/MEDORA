@@ -26,6 +26,8 @@ import {
   type APIEnvelope,
   type BackendHealthState,
   type DashboardSummary,
+  type HospitalInferenceDelta,
+  type InferenceMetadata,
   type OrchestrateResponse,
   type PatientDispatchPayload,
   type RealDispatchRecommendation,
@@ -121,6 +123,8 @@ interface LiveInferenceStatus {
 
 interface DataContextValue {
   report: HospitalIntelligenceReport | null;
+  previousReport: HospitalIntelligenceReport | null;
+  predictionDeltas: Record<string, HospitalInferenceDelta>;
   mlValidation: MLValidationReport | null;
   benchmarks: Phase8BenchmarkReport | null;
   dashboardSummary: DashboardSummary | null;
@@ -216,6 +220,8 @@ function specialtyToCategory(sp: SpecialtyKey): PatientDispatchPayload['emergenc
 
 export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [report, setReport] = useState<HospitalIntelligenceReport | null>(null);
+  const [previousReport, setPreviousReport] = useState<HospitalIntelligenceReport | null>(null);
+  const [predictionDeltas, setPredictionDeltas] = useState<Record<string, HospitalInferenceDelta>>({});
   const [mlValidation, setMlValidation] = useState<MLValidationReport | null>(null);
   const [benchmarks, setBenchmarks] = useState<Phase8BenchmarkReport | null>(null);
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary | null>(null);
@@ -419,6 +425,8 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const agentAbortRef = useRef<AbortController | null>(null);
   const runSeqRef = useRef<number>(0);
   const liveInfSeqRef = useRef<number>(0);
+  const forecastTsRef = useRef<string>(forecastTimestampUtc);
+  forecastTsRef.current = forecastTimestampUtc;
 
   const refreshAll = useCallback(async () => {
     abortRef.current?.abort();
@@ -432,13 +440,24 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (ctrl.signal.aborted) return;
       setBackendHealth(health);
 
-      // Prefer live FastAPI endpoint when backend is connected; fall back to verified JSON only if offline.
+      // Prefer live FastAPI XGBoost inference when backend is connected; fall back to verified JSON only if offline.
+      const tInf0 = performance.now();
       const reportPromise = health.liveBackendConnected
-        ? postHospitalIntelligence(undefined, false, ctrl.signal).then((env) => {
-            if (env.status === 'OK' && env.data?.report) return env.data.report;
-            throw new Error(env.error?.message ?? 'Hospital information is temporarily unavailable.');
+        ? postHospitalIntelligence(forecastTsRef.current, true, ctrl.signal).then((env) => {
+            if (env.status === 'OK' && env.data?.report) {
+              return {
+                report: env.data.report,
+                meta: env.data.inference_metadata,
+                durationMs: Math.round(performance.now() - tInf0),
+              };
+            }
+            throw new Error(env.error?.message ?? 'Forecast Unavailable.');
           })
-        : loadHospitalIntelligence(ctrl.signal);
+        : loadHospitalIntelligence(ctrl.signal).then((r) => ({
+            report: r,
+            meta: undefined as InferenceMetadata | undefined,
+            durationMs: null as number | null,
+          }));
 
       const [rRes, mRes, bRes, sRes, eRes] = await Promise.allSettled([
         reportPromise,
@@ -449,14 +468,34 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       ]);
       if (ctrl.signal.aborted) return;
       if (rRes.status === 'fulfilled') {
-        setReport(rRes.value);
-        setLiveInference((prev) => ({
-          ...prev,
-          source: prev.source === 'LIVE_XGBOOST' ? 'LIVE_XGBOOST' : 'SNAPSHOT_JSON',
-          hospitalCount: rRes.value.hospitals.length,
-        }));
+        const nextReport = rRes.value.report;
+        const meta = rRes.value.meta;
+        setReport((prev) => {
+          if (prev) setPreviousReport(prev);
+          return nextReport;
+        });
+        if (meta?.prediction_deltas) {
+          setPredictionDeltas(meta.prediction_deltas);
+        }
+        setLiveInference({
+          running: false,
+          lastRunAtUtc: meta?.predicted_at_utc ?? new Date().toISOString(),
+          asOfTimestampUtc: nextReport.as_of_timestamp_utc,
+          durationMs: meta?.inference_duration_ms ? Math.round(meta.inference_duration_ms) : rRes.value.durationMs,
+          hospitalCount: nextReport.hospitals.length,
+          error: null,
+          source: meta?.source ?? (health.liveBackendConnected ? 'LIVE_XGBOOST' : 'SNAPSHOT_JSON'),
+        });
       } else {
         setError('Unable to load hospital information right now. Please refresh.');
+        if (health.liveBackendConnected) {
+          setLiveInference((prev) => ({
+            ...prev,
+            running: false,
+            error: 'Forecast Unavailable.',
+            source: 'NONE',
+          }));
+        }
       }
       if (mRes.status === 'fulfilled') setMlValidation(mRes.value);
       if (bRes.status === 'fulfilled') setBenchmarks(bRes.value);
@@ -508,6 +547,8 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (authConfig?.auth_required && !authSession) {
       // Clear protected data cleanly when logged out under strict auth (avoids 401 spam & stale data).
       setReport(null);
+      setPreviousReport(null);
+      setPredictionDeltas({});
       setDashboardSummary(null);
       setQueue([]);
       setError(null);
@@ -532,15 +573,23 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         throw new Error(env.error?.message ?? 'Forecast Unavailable.');
       }
       const durationMs = Math.round(performance.now() - t0);
-      setReport(env.data.report);
+      const nextReport = env.data.report;
+      const meta = env.data.inference_metadata;
+      setReport((prev) => {
+        if (prev) setPreviousReport(prev);
+        return nextReport;
+      });
+      if (meta?.prediction_deltas) {
+        setPredictionDeltas(meta.prediction_deltas);
+      }
       setLiveInference({
         running: false,
-        lastRunAtUtc: new Date().toISOString(),
-        asOfTimestampUtc: env.data.report.as_of_timestamp_utc,
-        durationMs,
-        hospitalCount: env.data.report.hospitals.length,
+        lastRunAtUtc: meta?.predicted_at_utc ?? new Date().toISOString(),
+        asOfTimestampUtc: nextReport.as_of_timestamp_utc,
+        durationMs: meta?.inference_duration_ms ? Math.round(meta.inference_duration_ms) : durationMs,
+        hospitalCount: nextReport.hospitals.length,
         error: null,
-        source: 'LIVE_XGBOOST',
+        source: meta?.source ?? 'LIVE_XGBOOST',
       });
     } catch (err) {
       if (seq !== liveInfSeqRef.current) return;
@@ -1151,6 +1200,8 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const value = useMemo<DataContextValue>(
     () => ({
       report,
+      previousReport,
+      predictionDeltas,
       mlValidation,
       benchmarks,
       dashboardSummary,
@@ -1190,6 +1241,8 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }),
     [
       report,
+      previousReport,
+      predictionDeltas,
       mlValidation,
       benchmarks,
       dashboardSummary,

@@ -107,6 +107,8 @@ export const AgentActivityPage: React.FC = () => {
   const {
     backendHealth,
     report,
+    previousReport,
+    predictionDeltas,
     forecastTimestampUtc,
     liveInference,
     runLiveModelInference,
@@ -679,14 +681,46 @@ export const AgentActivityPage: React.FC = () => {
       icon: RefreshCw,
       badgeId: activeEmgId ? `Request: ${activeEmgId}` : null,
       lastRunAt: backendAgentRecords.dynamic_replanning?.completed_at ?? null,
-      detail:
-        resolveCardState('replanning') === 'SKIPPED'
-          ? 'Skipped — no hospital closure, bed drop, or rejection occurred.'
-          : resolveCardState('replanning') === 'COMPLETED'
-            ? 'Alternative hospital evaluated and ready for review.'
-            : resolveCardState('replanning') === 'FAILED'
-              ? (backendAgentRecords.dynamic_replanning?.error ?? 'No suitable alternative hospital found.')
-              : 'Finds backup hospitals if beds run out or a hospital closes.',
+      detail: (() => {
+        const rpRec = backendAgentRecords.dynamic_replanning;
+        const rpState = resolveCardState('replanning');
+        const rpOut = (rpRec?.output ?? {}) as Record<string, unknown>;
+        const backup = rpOut.backup_hospital as Record<string, unknown> | null | undefined;
+        const primary = rpOut.primary_hospital as Record<string, unknown> | null | undefined;
+        const triggerCount = Number(rpOut.trigger_count ?? 0);
+        const dur = typeof rpRec?.duration_ms === 'number' ? `${Math.round(rpRec.duration_ms)} ms` : null;
+        if (rpState === 'FAILED') {
+          return isAdminView
+            ? (rpRec?.error ?? 'Dynamic Replanning failed.')
+            : 'Unable to check backup hospitals right now.';
+        }
+        if (rpState === 'RUNNING') {
+          return `Checking backup hospitals for ${activeEmgId}…`;
+        }
+        if (rpState === 'COMPLETED' && backup?.hospital_id) {
+          const deltaRaw = typeof backup.distance_delta_km === 'number' ? backup.distance_delta_km : null;
+          const deltaTxt = deltaRaw !== null ? ` (${deltaRaw >= 0 ? '+' : ''}${deltaRaw.toFixed(1)} km)` : '';
+          const alertTxt =
+            rpOut.status === 'REPLANNING_TRIGGERED_ALTERNATIVE_READY'
+              ? ` · ${triggerCount} alert${triggerCount === 1 ? '' : 's'} detected`
+              : primary?.hospital_id
+                ? ` · Primary ${String(primary.hospital_id)} OK`
+                : '';
+          return isAdminView
+            ? `Backup: ${String(backup.hospital_id)} (${String(backup.distance_km ?? '—')} km${deltaTxt})${alertTxt} · CP-SAT: ${String(rpOut.solver_status ?? 'OK')}${dur ? ` · ${dur}` : ''}`
+            : `Backup ready: ${String(backup.hospital_id)} (${String(backup.distance_km ?? '—')} km away)${alertTxt}.`;
+        }
+        if (rpState === 'COMPLETED' && rpOut.status === 'NO_ALTERNATIVE_AVAILABLE') {
+          return 'No backup hospital meets all requirements — manual review advised.';
+        }
+        if (rpState === 'COMPLETED' && rpOut.status === 'NO_PRIMARY_TO_REPLACE') {
+          return 'No primary hospital matched; manual escalation needed.';
+        }
+        if (rpState === 'SKIPPED') {
+          return 'Skipped — run a new coordination check to evaluate backup hospitals.';
+        }
+        return 'Checks live hospital changes, surge risk, and backup hospitals.';
+      })(),
     },
   ];
 
@@ -1563,9 +1597,9 @@ export const AgentActivityPage: React.FC = () => {
             </h2>
             <p className="text-xs text-[#564666] mt-0.5">
               {isAdminView ? (
-                <>Source: <strong>{liveInference.source === 'LIVE_XGBOOST' ? `LIVE XGBoost Inference (${liveInference.durationMs} ms)` : 'FastAPI Verified Snapshot'}</strong> · Forecasts (+3h horizon) are strictly advisory.</>
+                <>Source: <strong>{liveInference.source === 'LIVE_XGBOOST' ? `LIVE XGBoost Inference (${liveInference.durationMs ?? '—'} ms)` : liveInference.source === 'SNAPSHOT_JSON' ? 'Static Snapshot Fallback' : 'Unavailable'}</strong>{liveInference.lastRunAtUtc ? ` · Predicted ${formatUtcTime(liveInference.lastRunAtUtc)}` : ''} · Forecasts (+3h horizon) are strictly advisory.</>
               ) : (
-                <>Estimates for the next 3 hours help you plan ahead. Always confirm open beds before transfer.</>
+                <>Estimates for the next 3 hours help you plan ahead{liveInference.lastRunAtUtc ? ` (updated ${formatUtcTime(liveInference.lastRunAtUtc)})` : ''}. Always confirm open beds before transfer.</>
               )}
             </p>
           </div>
@@ -1599,14 +1633,38 @@ export const AgentActivityPage: React.FC = () => {
               {predictionRows.map((h) => {
                 const o = h.observed_dispatchable_resources;
                 const f = h.forecast_t_plus_3h;
-                const isTop = topHospitalId === h.profile.hospital_id;
+                const hid = h.profile.hospital_id;
+                const isTop = topHospitalId === hid;
+                const d = predictionDeltas[hid];
+                const prevH = previousReport?.hospitals.find((ph) => ph.profile.hospital_id === hid);
+                const fmtDelta = (delta: number | null | undefined, prevVal: number | undefined, curVal: number) => {
+                  const val =
+                    delta !== null && delta !== undefined
+                      ? delta
+                      : prevVal !== undefined
+                        ? curVal - prevVal
+                        : null;
+                  if (val === null || Math.abs(val) < 0.01) return null;
+                  const sign = val > 0 ? '+' : '';
+                  const cls = val > 0 ? 'text-amber-700' : 'text-emerald-700';
+                  return (
+                    <span className={`ml-1 text-[10px] font-semibold ${cls}`}>
+                      ({sign}{isAdminView ? val.toFixed(2) : val.toFixed(0)})
+                    </span>
+                  );
+                };
                 return (
-                  <tr key={h.profile.hospital_id} className={isTop ? 'bg-[#a78bfa]/10 font-semibold' : ''}>
+                  <tr key={hid} className={isTop ? 'bg-[#a78bfa]/10 font-semibold' : ''}>
                     <td className="py-2 pr-3 whitespace-nowrap">
-                      {h.profile.hospital_id} · {h.profile.city}
+                      {hid} · {h.profile.city}
                       {isTop && (
                         <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-[#a78bfa] text-white">
                           Recommended
+                        </span>
+                      )}
+                      {d?.override_applied && isAdminView && (
+                        <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-800">
+                          Adjusted
                         </span>
                       )}
                     </td>
@@ -1614,9 +1672,18 @@ export const AgentActivityPage: React.FC = () => {
                     <td className="py-2 px-2 bg-emerald-500/5">{o.available_general_beds}</td>
                     <td className="py-2 px-2 bg-emerald-500/5">{o.available_icu_beds}</td>
                     <td className="py-2 px-2 bg-emerald-500/5">{o.available_ventilators}</td>
-                    <td className="py-2 px-2 bg-[#a78bfa]/6">{isAdminView ? f.predicted_occupied_general_beds_raw.toFixed(2) : f.predicted_occupied_general_beds_raw.toFixed(0)}</td>
-                    <td className="py-2 px-2 bg-[#a78bfa]/6">{isAdminView ? f.predicted_occupied_icu_beds_raw.toFixed(2) : f.predicted_occupied_icu_beds_raw.toFixed(0)}</td>
-                    <td className="py-2 px-2 bg-pink-500/5">{isAdminView ? f.predicted_emergency_arrivals_next_3h_raw.toFixed(2) : f.predicted_emergency_arrivals_next_3h_raw.toFixed(0)}</td>
+                    <td className="py-2 px-2 bg-[#a78bfa]/6">
+                      {isAdminView ? f.predicted_occupied_general_beds_raw.toFixed(2) : f.predicted_occupied_general_beds_raw.toFixed(0)}
+                      {fmtDelta(d?.general_beds?.delta, prevH?.forecast_t_plus_3h.predicted_occupied_general_beds_raw, f.predicted_occupied_general_beds_raw)}
+                    </td>
+                    <td className="py-2 px-2 bg-[#a78bfa]/6">
+                      {isAdminView ? f.predicted_occupied_icu_beds_raw.toFixed(2) : f.predicted_occupied_icu_beds_raw.toFixed(0)}
+                      {fmtDelta(d?.icu_beds?.delta, prevH?.forecast_t_plus_3h.predicted_occupied_icu_beds_raw, f.predicted_occupied_icu_beds_raw)}
+                    </td>
+                    <td className="py-2 px-2 bg-pink-500/5">
+                      {isAdminView ? f.predicted_emergency_arrivals_next_3h_raw.toFixed(2) : f.predicted_emergency_arrivals_next_3h_raw.toFixed(0)}
+                      {fmtDelta(d?.emergency_demand?.delta, prevH?.forecast_t_plus_3h.predicted_emergency_arrivals_next_3h_raw, f.predicted_emergency_arrivals_next_3h_raw)}
+                    </td>
                   </tr>
                 );
               })}

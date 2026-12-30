@@ -1176,9 +1176,12 @@ def predict_general_beds(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
     try:
+        overrides = _execution_store.get_hospital_overrides()
         return JSONResponse(
             status_code=200,
-            content=_model_service.predict_general_beds(req.as_of_timestamp_utc, req.hospital_id),
+            content=_model_service.predict_general_beds(
+                req.as_of_timestamp_utc, req.hospital_id, hospital_overrides=overrides
+            ),
         )
     except KeyError as exc:
         return JSONResponse(status_code=404, content={"status": "ERROR", "message": str(exc)})
@@ -1192,9 +1195,12 @@ def predict_icu_beds(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
     try:
+        overrides = _execution_store.get_hospital_overrides()
         return JSONResponse(
             status_code=200,
-            content=_model_service.predict_icu_beds(req.as_of_timestamp_utc, req.hospital_id),
+            content=_model_service.predict_icu_beds(
+                req.as_of_timestamp_utc, req.hospital_id, hospital_overrides=overrides
+            ),
         )
     except KeyError as exc:
         return JSONResponse(status_code=404, content={"status": "ERROR", "message": str(exc)})
@@ -1208,12 +1214,14 @@ def predict_emergency_demand(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
     try:
+        overrides = _execution_store.get_hospital_overrides()
         return JSONResponse(
             status_code=200,
             content=_model_service.predict_emergency_demand(
                 req.as_of_timestamp_utc,
                 req.hospital_id,
                 model_version=req.model_version or "v1",
+                hospital_overrides=overrides,
             ),
         )
     except ValueError as exc:
@@ -1222,6 +1230,30 @@ def predict_emergency_demand(
         return JSONResponse(status_code=404, content={"status": "ERROR", "message": str(exc)})
     except Exception as exc:
         return JSONResponse(status_code=500, content={"status": "ERROR", "message": sanitize_public_text(f"{type(exc).__name__}: {exc}")})
+
+
+@app.get("/api/v1/ai/predictions/history")
+def get_prediction_history_endpoint(
+    hospital_id: Optional[str] = Query(default=None, max_length=32),
+    model_name: Optional[str] = Query(default=None, max_length=64),
+    limit: int = Query(default=100, ge=1, le=500),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> JSONResponse:
+    _ = current_user
+    items = _model_service.get_prediction_history(
+        hospital_id=hospital_id,
+        model_name=model_name,
+        limit=limit,
+    )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "OK",
+            "total": len(items),
+            "is_synthetic_data": True,
+            "items": items,
+        },
+    )
 
 
 @app.post("/api/v1/ai/predictions/emergency-demand/compare")
@@ -1508,17 +1540,23 @@ def _refresh_single_hospital_forecasts(
     hospital_id: str,
     as_of_timestamp_utc: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Rebuild fresh features and run all 3 v1 models + demand v2 for one hospital."""
+    """Rebuild fresh features (with live bed overrides) and run all 3 v1 models + demand v2 for one hospital."""
     try:
-        gen = _model_service.predict_general_beds(as_of_timestamp_utc, hospital_id)
-        icu = _model_service.predict_icu_beds(as_of_timestamp_utc, hospital_id)
-        dem_v1 = _model_service.predict_emergency_demand(as_of_timestamp_utc, hospital_id, model_version="v1")
-        dem_v2 = _model_service.predict_emergency_demand(as_of_timestamp_utc, hospital_id, model_version="v2")
+        overrides = _execution_store.get_hospital_overrides()
+        gen = _model_service.predict_general_beds(as_of_timestamp_utc, hospital_id, hospital_overrides=overrides)
+        icu = _model_service.predict_icu_beds(as_of_timestamp_utc, hospital_id, hospital_overrides=overrides)
+        dem_v1 = _model_service.predict_emergency_demand(
+            as_of_timestamp_utc, hospital_id, model_version="v1", hospital_overrides=overrides
+        )
+        dem_v2 = _model_service.predict_emergency_demand(
+            as_of_timestamp_utc, hospital_id, model_version="v2", hospital_overrides=overrides
+        )
         return {
             "hospital_id": hospital_id,
             "as_of_timestamp_utc": gen["as_of_timestamp_utc"],
             "forecast_refreshed_at_utc": datetime.now(timezone.utc).isoformat(),
             "is_stale": False,
+            "override_applied": bool(gen["predictions"][0].get("override_applied")),
             "general_beds": gen["predictions"][0],
             "icu_beds": icu["predictions"][0],
             "emergency_demand_v1": dem_v1["predictions"][0],
@@ -1542,10 +1580,11 @@ def refresh_all_predictions(
                 return JSONResponse(status_code=404, content={"status": "ERROR", "message": f"Hospital '{hid}' not found or forecast unavailable."})
             return JSONResponse(status_code=200, content={"status": "OK", "scope": "single_hospital", **refreshed})
 
-        gen = _model_service.predict_general_beds(req.as_of_timestamp_utc)
-        icu = _model_service.predict_icu_beds(req.as_of_timestamp_utc)
-        dem_v1 = _model_service.predict_emergency_demand(req.as_of_timestamp_utc, model_version="v1")
-        dem_v2 = _model_service.predict_emergency_demand(req.as_of_timestamp_utc, model_version="v2")
+        overrides = _execution_store.get_hospital_overrides()
+        gen = _model_service.predict_general_beds(req.as_of_timestamp_utc, hospital_overrides=overrides)
+        icu = _model_service.predict_icu_beds(req.as_of_timestamp_utc, hospital_overrides=overrides)
+        dem_v1 = _model_service.predict_emergency_demand(req.as_of_timestamp_utc, model_version="v1", hospital_overrides=overrides)
+        dem_v2 = _model_service.predict_emergency_demand(req.as_of_timestamp_utc, model_version="v2", hospital_overrides=overrides)
         persisted_rows = (
             _persist_prediction_rows_to_pg(gen)
             + _persist_prediction_rows_to_pg(icu)
@@ -1644,13 +1683,49 @@ def dashboard_summary_endpoint(
 def hospital_intelligence(
     req: HospitalIntelligenceQueryRequest,
     live_inference: bool = Query(
-        default=False,
-        description="Set true to run live XGBoost inference across all 50 hospitals.",
+        default=True,
+        description="Runs live XGBoost inference across all 50 hospitals by default. Set false only for static snapshot comparison.",
     ),
     x_correlation_id: Optional[str] = Header(default=None),
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
-    report_path = None if live_inference else _resolve_report_path(None, req.as_of_timestamp_utc, force_live=False)
+    if live_inference:
+        try:
+            overrides = _execution_store.get_hospital_overrides()
+            report, inf_meta = _model_service.generate_live_snapshot_with_meta(
+                as_of_timestamp_utc=req.as_of_timestamp_utc,
+                max_resource_staleness_minutes=req.max_resource_staleness_minutes,
+                hospital_overrides=overrides,
+            )
+            from integration_contract.schemas import APIResponseEnvelope, HospitalIntelligenceResponse
+
+            env = APIResponseEnvelope(
+                correlation_id=x_correlation_id,
+                status="OK",
+                data=HospitalIntelligenceResponse(report=report),
+                warnings=list(report.safety_notices),
+            )
+            payload = env.model_dump(mode="json")
+            payload["data"]["report"] = _apply_hospital_overrides(payload["data"]["report"])
+            payload["data"]["inference_metadata"] = inf_meta
+            return JSONResponse(status_code=200, content=payload)
+        except Exception as exc:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "ERROR",
+                    "error": {
+                        "code": "MODEL_INFERENCE_FAILED",
+                        "message": sanitize_public_text(f"Live model inference failed: {type(exc).__name__}: {exc}"),
+                        "http_status": 503,
+                        "stage": "hospital_intelligence",
+                        "retryable": True,
+                    },
+                    "data": None,
+                },
+            )
+
+    report_path = _resolve_report_path(None, req.as_of_timestamp_utc, force_live=False)
     env = _adapter.get_hospital_intelligence(
         req=req,
         report_source_path=Path(report_path) if report_path else None,
@@ -1660,13 +1735,21 @@ def hospital_intelligence(
         return _to_http_response(env)
     payload = env.model_dump(mode="json")
     payload["data"]["report"] = _apply_hospital_overrides(payload["data"]["report"])
+    payload["data"]["inference_metadata"] = {
+        "source": "SNAPSHOT_JSON",
+        "as_of_timestamp_utc": payload["data"]["report"].get("as_of_timestamp_utc"),
+        "predicted_at_utc": None,
+        "inference_duration_ms": None,
+        "is_synthetic_data": True,
+        "is_confirmed_availability": False,
+    }
     return JSONResponse(status_code=200, content=payload)
 
 
 @app.post("/api/v1/ai/dispatch/recommend")
 def recommend_dispatch(
     req: SingleDispatchRecommendationRequest,
-    live_inference: bool = Query(default=False, description="Force live XGBoost inference."),
+    live_inference: bool = Query(default=True, description="Run live XGBoost inference by default."),
     x_correlation_id: Optional[str] = Header(default=None),
     current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR)),
 ) -> JSONResponse:
@@ -1684,7 +1767,7 @@ def recommend_dispatch(
 @app.post("/api/v1/ai/optimization/batch")
 def batch_optimization(
     req: BatchDispatchOptimizationRequest,
-    live_inference: bool = Query(default=False, description="Force live XGBoost inference."),
+    live_inference: bool = Query(default=True, description="Run live XGBoost inference by default."),
     x_correlation_id: Optional[str] = Header(default=None),
     current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR)),
 ) -> JSONResponse:
@@ -1702,7 +1785,7 @@ def batch_optimization(
 @app.post("/api/v1/ai/workflows/start")
 def workflow_start(
     req: WorkflowStartRequest,
-    live_inference: bool = Query(default=False, description="Force live XGBoost inference."),
+    live_inference: bool = Query(default=True, description="Run live XGBoost inference by default."),
     x_correlation_id: Optional[str] = Header(default=None),
     current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR)),
 ) -> JSONResponse:
@@ -2171,6 +2254,226 @@ class OrchestrateRequest(BaseModel):
     optimization_id: Optional[str] = None
 
 
+def _evaluate_orchestration_replanning(
+    *,
+    execution_id: str,
+    opt_id: str,
+    wf_id: str,
+    validated_req: PatientDispatchRequest,
+    baseline_report: Any,
+    current_report: Any,
+    batch_report_obj: Any,
+    primary_hid: Optional[str],
+    demand_ver: str = "v1",
+) -> Dict[str, Any]:
+    """Run real Phase 7 Dynamic Replanning change detection, ML surge check, and CP-SAT backup evaluation."""
+    from dynamic_replanning.reassessment import assess_replanning_need
+    from dynamic_replanning.reoptimizer import run_dynamic_replanning
+    from dynamic_replanning.schemas import ReplanningEvent, ReplanningEventType
+    from hospital_intelligence_agent.schemas import HospitalIntelligenceReport
+
+    prev_opt_res = getattr(batch_report_obj, "optimization_result", None) if batch_report_obj is not None else None
+    prev_conflict = getattr(batch_report_obj, "conflict_report", None) if batch_report_obj is not None else None
+    prev_esc = getattr(batch_report_obj, "escalation_report", None) if batch_report_obj is not None else None
+
+    # A. Detect real live operational changes (baseline CSV vs live overridden report)
+    live_reassess, live_events = assess_replanning_need(
+        reassessment_id=f"REASSESS-LIVE-{execution_id}",
+        previous_report=baseline_report,
+        updated_report=current_report,
+        previous_result=prev_opt_res,
+        previous_emergency_ids=[validated_req.emergency_id],
+        current_requests=[validated_req],
+        conflict_report=prev_conflict,
+        reference_timestamp_utc=current_report.as_of_timestamp_utc,
+        max_report_age_minutes=0,
+    )
+    live_changes_detected = bool(
+        live_events
+        or live_reassess.diff.newly_unavailable_hospitals
+        or live_reassess.diff.has_capacity_reduction
+        or live_reassess.diff.has_capacity_increase
+        or live_reassess.diff.status_changes
+    )
+    live_trigger_summary: List[str] = list(live_reassess.reason_codes)
+
+    hosp_by_id = {h.profile.hospital_id: h for h in current_report.hospitals}
+    primary_rec = hosp_by_id.get(primary_hid) if primary_hid else None
+
+    # B. Check primary hospital's real XGBoost +3h surge risk
+    primary_snapshot: Optional[Dict[str, Any]] = None
+    surge_contingency_triggered = False
+    primary_dist_km: Optional[float] = None
+    if prev_opt_res and prev_opt_res.patient_assignments:
+        primary_dist_km = round(float(prev_opt_res.patient_assignments[0].travel_cost), 2)
+    if primary_rec is not None:
+        fc = primary_rec.forecast_t_plus_3h
+        obs = primary_rec.observed_dispatchable_resources
+        surge_level = str(fc.advisory_surge_risk_indicator)
+        surge_contingency_triggered = bool(
+            surge_level in ("HIGH", "CRITICAL")
+            or fc.general_forecast_exceeds_operational_cap
+            or fc.icu_forecast_exceeds_operational_cap
+        )
+        primary_snapshot = {
+            "hospital_id": primary_rec.profile.hospital_id,
+            "hospital_name": primary_rec.profile.hospital_name,
+            "city": primary_rec.profile.city,
+            "operating_status": primary_rec.dispatch_assessment.operating_status,
+            "distance_km": primary_dist_km,
+            "open_general_beds": obs.available_general_beds,
+            "open_icu_beds": obs.available_icu_beds,
+            "open_ventilators": obs.available_ventilators,
+            "pred_gen_occ_3h": round(fc.predicted_occupied_general_beds_raw, 2),
+            "pred_icu_occ_3h": round(fc.predicted_occupied_icu_beds_raw, 2),
+            "pred_er_3h": round(fc.predicted_emergency_arrivals_next_3h_raw, 2),
+            "projected_gen_util_pct": round(fc.projected_general_utilization_ratio * 100.0, 1),
+            "projected_icu_util_pct": round(fc.projected_icu_utilization_ratio * 100.0, 1),
+            "advisory_surge_risk": surge_level,
+            "exceeds_gen_cap": bool(fc.general_forecast_exceeds_operational_cap),
+            "exceeds_icu_cap": bool(fc.icu_forecast_exceeds_operational_cap),
+        }
+        if surge_contingency_triggered and "PRIMARY_ML_SURGE_RISK" not in live_trigger_summary:
+            live_trigger_summary.append("PRIMARY_ML_SURGE_RISK")
+
+    # C. No primary hospital at all -> honest escalation status
+    if not primary_hid or primary_rec is None:
+        return {
+            "status": "NO_PRIMARY_TO_REPLACE",
+            "reason": "No primary hospital met all requirements, so no backup replacement could be compared.",
+            "trigger_count": len(live_events),
+            "live_changes_detected": live_changes_detected,
+            "live_reason_codes": live_trigger_summary,
+            "surge_contingency_triggered": False,
+            "primary_hospital": None,
+            "backup_hospital": None,
+            "contingency_available": False,
+            "solver_status": "NO_PRIMARY",
+            "replan_version": 1,
+            "demand_model_version": demand_ver,
+            "requires_human_approval": True,
+            "automatic_patient_move_performed": False,
+            "automatic_hospital_cancellation_performed": False,
+            "forecast_used_as_capacity": False,
+            "is_synthetic_data": True,
+        }
+
+    # D. Run REAL Phase 7 dynamic replanning + OR-Tools CP-SAT excluding primary hospital (contingency test)
+    contingency_report_dict = _exclude_hospitals_in_report(
+        current_report.model_dump(mode="json"),
+        [primary_hid],
+        f"CONTINGENCY_TEST_IF_{primary_hid}_UNAVAILABLE",
+    )
+    contingency_report = HospitalIntelligenceReport.model_validate(contingency_report_dict)
+    contingency_evt = ReplanningEvent(
+        event_id=f"EVT-CONT-{execution_id[-6:]}",
+        event_type=ReplanningEventType.OPERATIONAL_STATUS_CHANGED,
+        occurred_at_utc=current_report.as_of_timestamp_utc,
+        hospital_id=primary_hid,
+        emergency_id=validated_req.emergency_id,
+        details={
+            "mode": "contingency_evaluation",
+            "reason": f"Verify optimal CP-SAT backup if primary hospital {primary_hid} becomes unavailable.",
+            "surge_contingency_triggered": surge_contingency_triggered,
+            "live_reason_codes": live_trigger_summary,
+        },
+    )
+    rp_res = run_dynamic_replanning(
+        previous_report=current_report,
+        updated_report=contingency_report,
+        previous_requests=[validated_req],
+        current_requests=[validated_req],
+        previous_result=prev_opt_res,
+        previous_conflict=prev_conflict,
+        previous_escalation=prev_esc,
+        previous_optimization_id=opt_id,
+        previous_workflow_id=wf_id,
+        replan_version=2,
+        reference_timestamp_utc=current_report.as_of_timestamp_utc,
+        max_report_age_minutes=0,
+        max_resource_staleness_minutes=0,
+        external_events=[contingency_evt],
+        force_reoptimize=True,
+    )
+
+    upd_opt = rp_res.updated_optimization_result
+    solver_status = upd_opt.solver_status.value if upd_opt and hasattr(upd_opt.solver_status, "value") else (str(upd_opt.solver_status) if upd_opt else "UNAVAILABLE")
+    backup_asn = upd_opt.patient_assignments[0] if (upd_opt and upd_opt.patient_assignments) else None
+    backup_snapshot: Optional[Dict[str, Any]] = None
+    distance_delta_km: Optional[float] = None
+    if backup_asn is not None:
+        b_rec = hosp_by_id.get(backup_asn.assigned_hospital_id)
+        b_dist = round(float(backup_asn.travel_cost), 2)
+        if primary_dist_km is not None:
+            distance_delta_km = round(b_dist - primary_dist_km, 2)
+        if b_rec is not None:
+            bfc = b_rec.forecast_t_plus_3h
+            bobs = b_rec.observed_dispatchable_resources
+            backup_snapshot = {
+                "hospital_id": b_rec.profile.hospital_id,
+                "hospital_name": b_rec.profile.hospital_name,
+                "city": b_rec.profile.city,
+                "operating_status": b_rec.dispatch_assessment.operating_status,
+                "distance_km": b_dist,
+                "distance_delta_km": distance_delta_km,
+                "open_general_beds": bobs.available_general_beds,
+                "open_icu_beds": bobs.available_icu_beds,
+                "open_ventilators": bobs.available_ventilators,
+                "pred_gen_occ_3h": round(bfc.predicted_occupied_general_beds_raw, 2),
+                "pred_icu_occ_3h": round(bfc.predicted_occupied_icu_beds_raw, 2),
+                "pred_er_3h": round(bfc.predicted_emergency_arrivals_next_3h_raw, 2),
+                "projected_gen_util_pct": round(bfc.projected_general_utilization_ratio * 100.0, 1),
+                "projected_icu_util_pct": round(bfc.projected_icu_utilization_ratio * 100.0, 1),
+                "advisory_surge_risk": str(bfc.advisory_surge_risk_indicator),
+            }
+
+    contingency_available = backup_snapshot is not None
+    if not contingency_available:
+        eval_status = "NO_ALTERNATIVE_AVAILABLE"
+        reason = f"Excluding {primary_hid} leaves no backup hospital meeting all medical and bed requirements."
+    elif live_changes_detected or surge_contingency_triggered:
+        eval_status = "REPLANNING_TRIGGERED_ALTERNATIVE_READY"
+        reasons = []
+        if live_changes_detected:
+            reasons.append(f"{len(live_events)} live hospital change(s) detected")
+        if surge_contingency_triggered:
+            reasons.append(f"{primary_hid} has {primary_snapshot['advisory_surge_risk']} projected surge risk")
+        reason = f"{'; '.join(reasons)}. Backup hospital {backup_snapshot['hospital_id']} verified via OR-Tools CP-SAT."
+    else:
+        eval_status = "REPLANNING_CONTINGENCY_READY"
+        reason = f"No live closures or surge alerts on {primary_hid}. Backup hospital {backup_snapshot['hospital_id']} pre-verified via OR-Tools CP-SAT."
+
+    return {
+        "status": eval_status,
+        "replanning_engine_status": rp_res.status,
+        "reason": reason,
+        "trigger_count": len(live_events) + (1 if surge_contingency_triggered else 0),
+        "live_event_count": len(live_events),
+        "live_changes_detected": live_changes_detected,
+        "live_reason_codes": live_trigger_summary,
+        "live_status_changes": [s.model_dump(mode="json") for s in live_reassess.diff.status_changes],
+        "live_newly_unavailable_hospitals": list(live_reassess.diff.newly_unavailable_hospitals),
+        "live_capacity_reduction": bool(live_reassess.diff.has_capacity_reduction),
+        "live_capacity_increase": bool(live_reassess.diff.has_capacity_increase),
+        "surge_contingency_triggered": surge_contingency_triggered,
+        "primary_hospital": primary_snapshot,
+        "backup_hospital": backup_snapshot,
+        "contingency_available": contingency_available,
+        "distance_delta_km": distance_delta_km,
+        "solver_status": solver_status,
+        "replan_version": int(rp_res.version_info.replan_version),
+        "idempotency_key": rp_res.version_info.idempotency_key,
+        "demand_model_version": demand_ver,
+        "change_summary": rp_res.change_report.human_readable_summary if rp_res.change_report else None,
+        "note": "Contingency evaluation never changes the primary assignment automatically; use Find Another Hospital to trigger an approved switch.",
+        "requires_human_approval": True,
+        "automatic_patient_move_performed": False,
+        "automatic_hospital_cancellation_performed": False,
+        "forecast_used_as_capacity": False,
+        "is_synthetic_data": True,
+    }
+
+
 @app.post("/api/v1/ai/orchestrate")
 def orchestrate_full_workflow(
     req: OrchestrateRequest,
@@ -2318,12 +2621,19 @@ def orchestrate_full_workflow(
     _emit(execution_id, "agent_started", "Hospital Intelligence Agent started.", "hospital_intelligence", "running")
     _emit(execution_id, "model_inference_started", f"Running 3 XGBoost pipelines at {as_of_iso}.", "hospital_intelligence", "running")
     try:
-        hi_report = _model_service.generate_live_snapshot(
+        from hospital_intelligence_agent.schemas import HospitalIntelligenceReport
+
+        live_overrides = _execution_store.get_hospital_overrides()
+        raw_hi_report, hi_meta = _model_service.generate_live_snapshot_with_meta(
             as_of_timestamp_utc=as_of_iso,
             max_resource_staleness_minutes=0,
+            hospital_overrides=live_overrides,
         )
+        hi_report_dict = _apply_hospital_overrides(raw_hi_report.model_dump(mode="json"))
+        hi_report = HospitalIntelligenceReport.model_validate(hi_report_dict)
         t2_end_iso = datetime.now(timezone.utc).isoformat()
         t2_ms = (time.perf_counter() - t2) * 1000.0
+        hi_deltas = hi_meta.get("prediction_deltas") or {}
         sample_preds = [
             {
                 "hospital_id": h.profile.hospital_id,
@@ -2335,6 +2645,11 @@ def orchestrate_full_workflow(
                 "pred_gen_occ": round(h.forecast_t_plus_3h.predicted_occupied_general_beds_raw, 2),
                 "pred_icu_occ": round(h.forecast_t_plus_3h.predicted_occupied_icu_beds_raw, 2),
                 "pred_er_3h": round(h.forecast_t_plus_3h.predicted_emergency_arrivals_next_3h_raw, 2),
+                "feature_hash": (hi_deltas.get(h.profile.hospital_id) or {}).get("feature_hash"),
+                "override_applied": bool((hi_deltas.get(h.profile.hospital_id) or {}).get("override_applied")),
+                "delta_gen_from_prev": ((hi_deltas.get(h.profile.hospital_id) or {}).get("general_beds") or {}).get("delta"),
+                "delta_icu_from_prev": ((hi_deltas.get(h.profile.hospital_id) or {}).get("icu_beds") or {}).get("delta"),
+                "delta_er_from_prev": ((hi_deltas.get(h.profile.hospital_id) or {}).get("emergency_demand") or {}).get("delta"),
                 "surge_risk": h.forecast_t_plus_3h.advisory_surge_risk_indicator,
             }
             for h in hi_report.hospitals[:10]
@@ -2343,16 +2658,25 @@ def orchestrate_full_workflow(
             execution_id,
             "hospital_intelligence",
             status="completed",
-            input_data={"as_of_timestamp_utc": as_of_iso, "emergency_id": validated_req.emergency_id},
+            input_data={
+                "as_of_timestamp_utc": as_of_iso,
+                "emergency_id": validated_req.emergency_id,
+                "override_adjusted_hospitals": hi_meta.get("override_adjusted_hospitals") or [],
+            },
             processing_details={
+                "source": "LIVE_XGBOOST",
                 "models_executed": ["general_beds", "icu_beds", "emergency_demand"],
                 "feature_count": 35,
                 "forecast_horizon_hours": 3,
+                "predicted_at_utc": hi_meta.get("predicted_at_utc"),
+                "inference_duration_ms": hi_meta.get("inference_duration_ms"),
                 "forecast_used_as_capacity": False,
                 "is_synthetic_data": True,
             },
             output_data={
                 "as_of_timestamp_utc": hi_report.as_of_timestamp_utc.isoformat(),
+                "predicted_at_utc": hi_meta.get("predicted_at_utc"),
+                "source": "LIVE_XGBOOST",
                 "summary": hi_report.summary.model_dump(mode="json"),
                 "sample_predictions": sample_preds,
             },
@@ -2545,18 +2869,29 @@ def orchestrate_full_workflow(
         "failed" if opt_failed else "completed",
     )
 
-    # 5. LangGraph Orchestrator (real interrupt at Human Approval gate)
-    w_env = _adapter.start_orchestrated_workflow(
-        WorkflowStartRequest(
-            workflow_id=wf_id,
-            optimization_id=opt_id,
-            raw_requests=[validated_req.model_dump(mode="json")],
-            as_of_timestamp_utc=hi_report.as_of_timestamp_utc,
-            max_report_age_minutes=0,
-            max_resource_staleness_minutes=0,
-            max_approval_pause_minutes=10,
+    # 5. LangGraph Orchestrator (consumes Step 2's exact live + override-adjusted snapshot via temp file)
+    import tempfile
+
+    _tmp_orch_rep = Path(tempfile.gettempdir()) / f"medora_orch_{execution_id}.json"
+    try:
+        _tmp_orch_rep.write_text(json.dumps(hi_report.model_dump(mode="json")), encoding="utf-8")
+        w_env = _adapter.start_orchestrated_workflow(
+            WorkflowStartRequest(
+                workflow_id=wf_id,
+                optimization_id=opt_id,
+                raw_requests=[validated_req.model_dump(mode="json")],
+                report_source_path=str(_tmp_orch_rep),
+                as_of_timestamp_utc=hi_report.as_of_timestamp_utc,
+                max_report_age_minutes=0,
+                max_resource_staleness_minutes=0,
+                max_approval_pause_minutes=10,
+            )
         )
-    )
+    finally:
+        try:
+            _tmp_orch_rep.unlink(missing_ok=True)
+        except OSError:
+            pass
     wf_payload = w_env.data.model_dump(mode="json") if w_env.data else None
     wf_error_msg: Optional[str] = None
     if w_env.status == "ERROR" and w_env.error is not None:
@@ -2574,29 +2909,98 @@ def orchestrate_full_workflow(
             f"LangGraph workflow {wf_id} started ({wf_payload.get('pipeline_status')}).",
         )
 
-    # Dynamic replanning stays skipped/idle until a hospital change/rejection event occurs.
-    _execution_store.set_agent_record(
-        execution_id,
-        "dynamic_replanning",
-        status="skipped",
-        input_data={"emergency_id": validated_req.emergency_id, "original_recommended_hospital": top_hid},
-        processing_details={"reason": "No hospital capacity change or rejection event occurred during initial run."},
-        output_data={
-            "status": "SKIPPED_NO_CHANGE_EVENT",
-            "reason": "Replanning runs only when a hospital closure, capacity drop, or human rejection event occurs.",
-            "note": "Use the /replanning page to evaluate real Phase 7 dynamic replanning events.",
-        },
-        started_at=datetime.now(timezone.utc).isoformat(),
-        completed_at=datetime.now(timezone.utc).isoformat(),
-        duration_ms=0.0,
-    )
-    _emit(
-        execution_id,
-        "allocation_updated",
-        "Dynamic Replanning skipped (no change event). Awaiting human approval.",
-        "dynamic_replanning",
-        "skipped",
-    )
+    # 7. Dynamic Replanning Agent (Phase 7 change detection + ML surge check + OR-Tools backup evaluation)
+    t7_start_iso = datetime.now(timezone.utc).isoformat()
+    t7 = time.perf_counter()
+    _emit(execution_id, "agent_started", "Dynamic Replanning Agent evaluating changes and backup hospital.", "dynamic_replanning", "running")
+    primary_assigned_hid: Optional[str] = None
+    if batch_report:
+        _opt_assigns = ((batch_report.get("optimization_result") or {}).get("patient_assignments") or [])
+        if _opt_assigns:
+            primary_assigned_hid = str(_opt_assigns[0].get("assigned_hospital_id") or "") or None
+    effective_primary_hid = primary_assigned_hid or top_hid
+    replan_eval: Optional[Dict[str, Any]] = None
+    try:
+        replan_eval = _evaluate_orchestration_replanning(
+            execution_id=execution_id,
+            opt_id=opt_id,
+            wf_id=wf_id,
+            validated_req=validated_req,
+            baseline_report=raw_hi_report,
+            current_report=hi_report,
+            batch_report_obj=batch_report_obj if batch_report is not None else None,
+            primary_hid=effective_primary_hid,
+            demand_ver=demand_ver,
+        )
+        t7_end_iso = datetime.now(timezone.utc).isoformat()
+        t7_ms = (time.perf_counter() - t7) * 1000.0
+        rp_backup = replan_eval.get("backup_hospital") or {}
+        rp_status_key = str(replan_eval.get("status") or "")
+        _execution_store.set_agent_record(
+            execution_id,
+            "dynamic_replanning",
+            status="completed",
+            input_data={
+                "emergency_id": validated_req.emergency_id,
+                "primary_hospital_id": effective_primary_hid,
+                "as_of_timestamp_utc": hi_report.as_of_timestamp_utc.isoformat(),
+                "override_adjusted_hospitals": hi_meta.get("override_adjusted_hospitals") or [],
+            },
+            processing_details={
+                "mode": "real_change_detection_and_cpsat_contingency",
+                "solver_status": replan_eval.get("solver_status"),
+                "replan_version": replan_eval.get("replan_version"),
+                "live_changes_detected": replan_eval.get("live_changes_detected"),
+                "surge_contingency_triggered": replan_eval.get("surge_contingency_triggered"),
+                "contingency_available": replan_eval.get("contingency_available"),
+                "forecast_used_as_capacity": False,
+                "requires_human_approval": True,
+            },
+            output_data=replan_eval,
+            started_at=t7_start_iso,
+            completed_at=t7_end_iso,
+            duration_ms=t7_ms,
+        )
+        _execution_store.record_transition(
+            execution_id,
+            "resource_optimization",
+            "dynamic_replanning",
+            f"Primary={effective_primary_hid or 'NONE'} → Backup={rp_backup.get('hospital_id') or 'NONE'} (solver={replan_eval.get('solver_status')})",
+        )
+        _emit(
+            execution_id,
+            "replanning_completed" if replan_eval.get("contingency_available") else "replanning_no_alternative",
+            (
+                f"Dynamic Replanning verified backup hospital {rp_backup.get('hospital_id')} "
+                f"({rp_backup.get('distance_km')} km, solver={replan_eval.get('solver_status')})."
+                if rp_backup.get("hospital_id")
+                else str(replan_eval.get("reason") or "No backup hospital available.")
+            ),
+            "dynamic_replanning",
+            "completed",
+            {
+                "replanning_status": rp_status_key,
+                "primary_hospital_id": effective_primary_hid,
+                "backup_hospital_id": rp_backup.get("hospital_id"),
+                "distance_delta_km": replan_eval.get("distance_delta_km"),
+                "trigger_count": replan_eval.get("trigger_count"),
+            },
+        )
+    except Exception as exc:
+        t7_end_iso = datetime.now(timezone.utc).isoformat()
+        t7_ms = (time.perf_counter() - t7) * 1000.0
+        rp_err = f"{type(exc).__name__}: {exc}"
+        _execution_store.set_agent_record(
+            execution_id,
+            "dynamic_replanning",
+            status="failed",
+            input_data={"emergency_id": validated_req.emergency_id, "primary_hospital_id": effective_primary_hid},
+            started_at=t7_start_iso,
+            completed_at=t7_end_iso,
+            duration_ms=t7_ms,
+            error=rp_err,
+        )
+        _emit(execution_id, "agent_failure", f"Dynamic Replanning failed: {rp_err}", "dynamic_replanning", "failed")
 
     top_h_ml: Optional[Dict[str, Any]] = None
     v2_focus_error: Optional[str] = None
@@ -2656,6 +3060,7 @@ def orchestrate_full_workflow(
 
                 selected_er = v2_er if demand_ver == "v2" else v1_er
                 selected_ver = "v2_poisson_trend_candidate" if demand_ver == "v2" else "synthetic_xgboost_v1"
+                focus_delta = hi_deltas.get(top_hid) or {}
                 top_h_ml = {
                     "hospital_id": top_hid,
                     "hospital_name": h.profile.hospital_name,
@@ -2670,7 +3075,20 @@ def orchestrate_full_workflow(
                     "emergency_demand_model_version": selected_ver,
                     "emergency_demand_v2_feature_hash": v2_hash,
                     "emergency_demand_v2_error": v2_focus_error,
-                    "predicted_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "feature_hash": focus_delta.get("feature_hash"),
+                    "override_applied": bool(focus_delta.get("override_applied")),
+                    "previous_predictions": {
+                        "general_beds": (focus_delta.get("general_beds") or {}).get("previous"),
+                        "icu_beds": (focus_delta.get("icu_beds") or {}).get("previous"),
+                        "emergency_demand": (focus_delta.get("emergency_demand") or {}).get("previous"),
+                    },
+                    "prediction_deltas": {
+                        "general_beds": (focus_delta.get("general_beds") or {}).get("delta"),
+                        "icu_beds": (focus_delta.get("icu_beds") or {}).get("delta"),
+                        "emergency_demand": (focus_delta.get("emergency_demand") or {}).get("delta"),
+                    },
+                    "predicted_at_utc": hi_meta.get("predicted_at_utc"),
+                    "inference_source": "LIVE_XGBOOST",
                     "advisory_surge_risk": h.forecast_t_plus_3h.advisory_surge_risk_indicator,
                 }
                 break
@@ -2691,18 +3109,24 @@ def orchestrate_full_workflow(
             "as_of_timestamp_utc": as_of_iso,
             "emergency_id": validated_req.emergency_id,
             "demand_model_version_requested": demand_ver,
+            "override_adjusted_hospitals": hi_meta.get("override_adjusted_hospitals") or [],
         },
         processing_details={
+            "source": "LIVE_XGBOOST",
             "models_executed": hi_models,
             "feature_count": 35,
             "demand_v2_feature_count": 42 if "emergency_demand_v2" in hi_models else None,
             "emergency_demand_model_version": selected_demand_label,
             "forecast_horizon_hours": 3,
+            "predicted_at_utc": hi_meta.get("predicted_at_utc"),
+            "inference_duration_ms": hi_meta.get("inference_duration_ms"),
             "forecast_used_as_capacity": False,
             "is_synthetic_data": True,
         },
         output_data={
             "as_of_timestamp_utc": hi_report.as_of_timestamp_utc.isoformat(),
+            "predicted_at_utc": hi_meta.get("predicted_at_utc"),
+            "source": "LIVE_XGBOOST",
             "summary": hi_report.summary.model_dump(mode="json"),
             "sample_predictions": sample_preds,
             "focus_hospital_ml": top_h_ml,
@@ -2723,6 +3147,14 @@ def orchestrate_full_workflow(
         "requires_oxygen": bool(registered_emg.get("requires_oxygen")) if registered_emg else bool((raw_patient_request.get("metadata") or {}).get("requires_oxygen")),
         "hospital_intelligence_summary": hi_report.summary.model_dump(mode="json"),
         "ml_predictions_focus_hospital": top_h_ml,
+        "inference_metadata": {
+            "source": "LIVE_XGBOOST",
+            "predicted_at_utc": hi_meta.get("predicted_at_utc"),
+            "inference_duration_ms": hi_meta.get("inference_duration_ms"),
+            "override_adjusted_hospitals": hi_meta.get("override_adjusted_hospitals") or [],
+            "hospital_count": hi_meta.get("hospital_count"),
+            "is_confirmed_availability": False,
+        },
         "ml_model_versions": {
             "general_beds": "synthetic_xgboost_v1",
             "icu_beds": "synthetic_xgboost_v1",
@@ -2732,6 +3164,7 @@ def orchestrate_full_workflow(
         },
         "dispatch_recommendation": rec.model_dump(mode="json"),
         "optimization_result": batch_report,
+        "dynamic_replanning_evaluation": replan_eval,
         "langgraph_workflow": wf_payload,
         "langgraph_error": wf_error_msg,
         "requires_human_approval": True,

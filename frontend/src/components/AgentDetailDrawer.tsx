@@ -425,19 +425,112 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
               </div>
             )}
 
-            {record.agent_id === 'dynamic_replanning' && (
-              <div className="rounded-2xl bg-white/72 border border-white/90 p-4 text-xs space-y-1.5">
-                <div className="font-bold uppercase tracking-wider text-[#6d5b80]">Find Another Hospital</div>
-                <div>Status: <strong>{friendlyStatus(String(out.status ?? record.status))}</strong></div>
-                {Boolean(out.reason) && <div>Reason: {String(out.reason)}</div>}
-                {Boolean(out.trigger_count) && <div>Changes Detected: <strong>{String(out.trigger_count)}</strong></div>}
-                {!isAdminView ? (
-                  <p className="text-[#564666]">Open Find Another Hospital to check backup options.</p>
-                ) : (
-                  Boolean(out.note) && <p className="text-[#564666]">{String(out.note)}</p>
-                )}
-              </div>
-            )}
+            {record.agent_id === 'dynamic_replanning' && (() => {
+              const primary = out.primary_hospital as Record<string, unknown> | null | undefined;
+              const backup = out.backup_hospital as Record<string, unknown> | null | undefined;
+              const statusStr = String(out.status ?? record.status ?? 'IDLE');
+              const friendlyRp =
+                statusStr === 'REPLANNING_TRIGGERED_ALTERNATIVE_READY'
+                  ? 'Backup Ready (Alert Detected)'
+                  : statusStr === 'REPLANNING_CONTINGENCY_READY'
+                    ? 'Backup Verified'
+                    : statusStr === 'NO_ALTERNATIVE_AVAILABLE'
+                      ? 'No Backup Available'
+                      : statusStr === 'NO_PRIMARY_TO_REPLACE'
+                        ? 'No Primary Hospital Found'
+                        : friendlyStatus(statusStr);
+              const reasonCodes = Array.isArray(out.live_reason_codes) ? out.live_reason_codes.map(String) : [];
+              return (
+                <div className="rounded-2xl bg-white/72 border border-white/90 p-4 text-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold uppercase tracking-wider text-[#6d5b80]">Find Another Hospital</div>
+                    <span
+                      className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                        statusStr === 'NO_ALTERNATIVE_AVAILABLE' || record.status === 'failed'
+                          ? 'bg-rose-500/15 text-rose-700'
+                          : statusStr === 'REPLANNING_TRIGGERED_ALTERNATIVE_READY'
+                            ? 'bg-amber-500/15 text-amber-800'
+                            : 'bg-emerald-500/15 text-emerald-700'
+                      }`}
+                    >
+                      {friendlyRp}
+                    </span>
+                  </div>
+
+                  {Boolean(out.reason) && <p className="text-[#241931]">{String(out.reason)}</p>}
+
+                  {(primary || backup) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {primary && (
+                        <div className="rounded-xl bg-white/80 border border-purple-900/10 p-3 space-y-1">
+                          <div className="text-[10px] font-bold uppercase text-[#6d5b80]">Primary Hospital</div>
+                          <div className="text-sm font-bold text-[#241931]">
+                            {String(primary.hospital_id)} · {String(primary.city ?? '')}
+                          </div>
+                          <div className="text-[11px] text-[#564666]">
+                            Distance: <strong>{String(primary.distance_km ?? '—')} km</strong> · Status: <strong>{friendlyStatus(String(primary.operating_status ?? ''))}</strong>
+                          </div>
+                          <div className="text-[11px] text-[#564666]">
+                            Open: <strong>{String(primary.open_general_beds ?? '—')} Gen</strong> · <strong>{String(primary.open_icu_beds ?? '—')} ICU</strong> · <strong>{String(primary.open_ventilators ?? '—')} Vent</strong>
+                          </div>
+                          <div className="text-[11px] text-[#5b3cc4]">
+                            3h Forecast: <strong>{String(primary.pred_gen_occ_3h ?? '—')} Gen</strong> · <strong>{String(primary.pred_icu_occ_3h ?? '—')} ICU</strong> · <strong>~{String(primary.pred_er_3h ?? '—')} ER</strong> ({friendlyStatus(String(primary.advisory_surge_risk ?? ''))})
+                          </div>
+                        </div>
+                      )}
+                      {backup && (
+                        <div className="rounded-xl bg-emerald-500/8 border border-emerald-500/25 p-3 space-y-1">
+                          <div className="text-[10px] font-bold uppercase text-emerald-800">Verified Backup Hospital</div>
+                          <div className="text-sm font-bold text-[#241931]">
+                            {String(backup.hospital_id)} · {String(backup.city ?? '')}
+                          </div>
+                          <div className="text-[11px] text-[#564666]">
+                            Distance: <strong>{String(backup.distance_km ?? '—')} km</strong>
+                            {typeof backup.distance_delta_km === 'number' && (
+                              <> ({backup.distance_delta_km >= 0 ? '+' : ''}{backup.distance_delta_km.toFixed(1)} km vs primary)</>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#564666]">
+                            Open: <strong>{String(backup.open_general_beds ?? '—')} Gen</strong> · <strong>{String(backup.open_icu_beds ?? '—')} ICU</strong> · <strong>{String(backup.open_ventilators ?? '—')} Vent</strong>
+                          </div>
+                          <div className="text-[11px] text-emerald-800">
+                            3h Forecast: <strong>{String(backup.pred_gen_occ_3h ?? '—')} Gen</strong> · <strong>{String(backup.pred_icu_occ_3h ?? '—')} ICU</strong> · <strong>~{String(backup.pred_er_3h ?? '—')} ER</strong> ({friendlyStatus(String(backup.advisory_surge_risk ?? ''))})
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[#564666]">
+                    <span>Alerts Detected: <strong>{String(out.trigger_count ?? 0)}</strong></span>
+                    <span>Live Changes: <strong>{out.live_changes_detected ? 'Yes' : 'None'}</strong></span>
+                    <span>Surge Risk Alert: <strong>{out.surge_contingency_triggered ? 'Yes' : 'No'}</strong></span>
+                    {isAdminView && <span>Solver: <strong>{String(out.solver_status ?? proc.solver_status ?? '—')}</strong></span>}
+                    {isAdminView && <span>Version: <strong>v{String(out.replan_version ?? proc.replan_version ?? '—')}</strong></span>}
+                  </div>
+
+                  {isAdminView && reasonCodes.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {reasonCodes.map((rc) => (
+                        <span key={rc} className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-800">
+                          {rc}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {isAdminView && Boolean(out.change_summary) && (
+                    <p className="text-[11px] text-[#564666]">{String(out.change_summary)}</p>
+                  )}
+
+                  <p className="text-[10px] text-[#6d5b80] pt-1 border-t border-purple-900/10">
+                    {isAdminView
+                      ? String(out.note ?? 'Advisory contingency check only. Human approval required before any switch.')
+                      : 'Backup check only — no patient is moved automatically without staff approval.'}
+                  </p>
+                </div>
+              );
+            })()}
 
             {/* Admin-only Backend Execution Logs & Raw JSON Inspectors */}
             {isAdminView && (
