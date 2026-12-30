@@ -27,16 +27,16 @@ const NAV_ITEMS: Array<{ to: string; label: string; icon: React.FC<{ className?:
   { to: '/command-centre', label: 'Command Centre', icon: LayoutDashboard },
   { to: '/hospitals', label: 'Hospitals', icon: Building2 },
   { to: '/ambulances', label: 'Map & Distances', icon: Truck },
-  { to: '/allocation', label: 'Patient Intake', icon: Siren, roles: ['ADMIN', 'DISPATCH_OPERATOR', 'HOSPITAL_ADMIN'] },
+  { to: '/allocation', label: 'Patient Intake', icon: Siren },
   { to: '/analytics', label: 'Bed Forecasts', icon: BarChart3 },
-  { to: '/agents', label: 'System Activity', icon: Bot, roles: ['ADMIN', 'DISPATCH_OPERATOR', 'HOSPITAL_ADMIN'] },
-  { to: '/replanning', label: 'Find Another Hospital', icon: RefreshCw, roles: ['ADMIN', 'HOSPITAL_ADMIN'] },
-  { to: '/reports', label: 'Reports', icon: FileText, roles: ['ADMIN', 'DISPATCH_OPERATOR', 'HOSPITAL_ADMIN'] },
+  { to: '/agents', label: 'System Activity', icon: Bot },
+  { to: '/replanning', label: 'Find Another Hospital', icon: RefreshCw },
+  { to: '/reports', label: 'Reports', icon: FileText },
   { to: '/admin/users', label: 'User Management', icon: Users, roles: ['ADMIN'] },
-  { to: '/settings', label: 'Settings', icon: Settings, roles: ['ADMIN'] },
+  { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
-const DOCK_ITEMS = [
+const DOCK_ITEMS: Array<{ to: string; label: string; icon: React.FC<{ className?: string }>; roles?: MedoraRole[] }> = [
   { to: '/', label: 'Home', icon: Home },
   { to: '/command-centre', label: 'Home Desk', icon: LayoutDashboard },
   { to: '/hospitals', label: 'Hospitals', icon: Building2 },
@@ -53,6 +53,7 @@ export const SpatialShell: React.FC<{ children: ReactNode }> = ({ children }) =>
   const navigate = useNavigate();
   const activeRole = authSession?.user.role ?? null;
   const visibleNavItems = activeRole ? NAV_ITEMS.filter((item) => canAccessRoute(activeRole, item.roles)) : NAV_ITEMS;
+  const visibleDockItems = activeRole ? DOCK_ITEMS.filter((item) => canAccessRoute(activeRole, item.roles)) : DOCK_ITEMS;
 
   const isLanding = location.pathname === '/';
   const isAuthPage = location.pathname === '/login' || location.pathname === '/register';
@@ -286,7 +287,7 @@ export const SpatialShell: React.FC<{ children: ReactNode }> = ({ children }) =>
           reflect={false}
           className="rounded-full px-2.5 py-2 flex items-center gap-1 shadow-[0_20px_50px_-14px_rgba(15,28,46,0.28)]"
         >
-          {DOCK_ITEMS.map(({ to, label, icon: Icon }) => (
+          {visibleDockItems.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}

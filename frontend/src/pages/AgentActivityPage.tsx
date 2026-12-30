@@ -115,7 +115,11 @@ export const AgentActivityPage: React.FC = () => {
     submitWorkflowApproval,
     isAdminView,
     refreshAll,
+    authSession,
   } = useData();
+  const isViewerRole = authSession?.user.role === 'VIEWER';
+  const canDispatch = !authSession || authSession.user.role === 'ADMIN' || authSession.user.role === 'DISPATCH_OPERATOR';
+  const canApproveAction = !authSession || authSession.user.role === 'ADMIN' || authSession.user.role === 'HOSPITAL_ADMIN';
 
   const [emergencyId, setEmergencyId] = useState<string>(() => lastAgentRun.payload?.emergency_id ?? makeFreshEmergencyId());
   const [patientId, setPatientId] = useState<string>(() => lastAgentRun.payload?.patient_id ?? 'DEMO-P101');
@@ -820,7 +824,12 @@ export const AgentActivityPage: React.FC = () => {
         })()}
       </GlassPanel>
 
-      {/* Submission Panel */}
+      {/* Submission Panel — hidden for read-only Viewers */}
+      {isViewerRole ? (
+        <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-3 text-xs text-[#4a3a5c] border border-[#a78bfa]/30">
+          <strong>Read-Only Monitoring Mode:</strong> You can view all agent steps, workflow statuses, live timelines, recommendations, and hospital forecasts. Emergency registration, coordination runs, and approvals are restricted to authorized operational roles.
+        </GlassPanel>
+      ) : (
       <GlassPanel variant="strong" reflect={false} className="rounded-3xl p-6 space-y-3">
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
           <div>
@@ -974,6 +983,7 @@ export const AgentActivityPage: React.FC = () => {
           </div>
         )}
       </GlassPanel>
+      )}
 
       {/* Active Execution Identity & API Timestamps Bar */}
       {activeEmgId && (
@@ -1149,7 +1159,7 @@ export const AgentActivityPage: React.FC = () => {
                 {rec?.recommendation_explanation ?? wfData?.human_approval_payload?.instructions}
               </p>
             </div>
-            {workflowId && (() => {
+            {workflowId && canApproveAction && (() => {
               const assignableIds = hap?.assignable_emergency_ids ?? [];
               const decisionFinalized = approveResp?.status === 'OK';
               const canApprove = assignableIds.length > 0 && !decisionFinalized;

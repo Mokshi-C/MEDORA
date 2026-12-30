@@ -383,10 +383,7 @@ def check_approval_resume_freshness(
     resumed_at_utc: datetime,
     max_approval_pause_minutes: int = DEFAULT_MAX_APPROVAL_PAUSE_MINUTES,
     max_data_age_minutes: Optional[int] = None,
-<<<<<<< HEAD
     enforce_data_age: bool = True,
-=======
->>>>>>> origin/integration
 ) -> ApprovalFreshnessCheckResult:
     """Validate freshness when a workflow paused at ``human_approval`` resumes.
 
@@ -476,11 +473,7 @@ def check_approval_resume_freshness(
             ),
         )
 
-<<<<<<< HEAD
     if enforce_data_age and data_age_min > float(eff_max_data_age):
-=======
-    if data_age_min > float(eff_max_data_age):
->>>>>>> origin/integration
         return ApprovalFreshnessCheckResult(
             is_fresh=False,
             requires_reassessment=True,
@@ -498,7 +491,6 @@ def check_approval_resume_freshness(
             ),
         )
 
-<<<<<<< HEAD
     detail_msg = (
         f"Data age {data_age_min:.2f} min and pause {pause_min:.2f} min remain within limits."
         if enforce_data_age
@@ -508,8 +500,6 @@ def check_approval_resume_freshness(
             "live hospital data age remains strictly enforced."
         )
     )
-=======
->>>>>>> origin/integration
     return ApprovalFreshnessCheckResult(
         is_fresh=True,
         requires_reassessment=False,
@@ -521,13 +511,7 @@ def check_approval_resume_freshness(
         max_approval_pause_minutes=max_approval_pause_minutes,
         max_data_age_minutes=eff_max_data_age,
         reason_code="FRESH",
-<<<<<<< HEAD
         detail=detail_msg,
-=======
-        detail=(
-            f"Data age {data_age_min:.2f} min and pause {pause_min:.2f} min remain within limits."
-        ),
->>>>>>> origin/integration
     )
 
 

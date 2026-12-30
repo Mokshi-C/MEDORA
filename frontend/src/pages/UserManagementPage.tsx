@@ -34,8 +34,11 @@ function fmtUtc(iso: string | null): string {
 }
 
 export const UserManagementPage: React.FC = () => {
-  const { authSession } = useData();
+  const { authSession, report } = useData();
   const currentUserId = authSession?.user.user_id ?? null;
+  const hospitalCodes = (report?.hospitals ?? [])
+    .map((h) => h.profile.hospital_id)
+    .sort((a, b) => a.localeCompare(b));
 
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('ALL');
@@ -72,14 +75,18 @@ export const UserManagementPage: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [loadUsers]);
 
-  const handleRoleChange = async (user: AdminUserItem, nextRole: string) => {
-    if (user.id === currentUserId || nextRole === user.db_role) return;
+  const handleRoleChange = async (user: AdminUserItem, nextRole: string, hospitalCode?: string | null) => {
+    if (user.id === currentUserId) return;
+    if (nextRole === user.db_role && hospitalCode === undefined) return;
     setBusyId(user.id);
     setError(null);
     setNotice(null);
     try {
-      const res = await patchAdminUserRole(user.id, nextRole);
-      setNotice(`Updated ${user.full_name}'s role to ${res.user.db_role}.`);
+      const res = await patchAdminUserRole(user.id, nextRole, hospitalCode);
+      setNotice(
+        `Updated ${user.full_name}: role=${res.user.db_role}` +
+          (res.user.hospital_code ? ` · hospital=${res.user.hospital_code}` : '.')
+      );
       await loadUsers();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update role.');
@@ -255,19 +262,35 @@ export const UserManagementPage: React.FC = () => {
                         </span>
                       </td>
                       <td className="py-2.5 px-2 whitespace-nowrap">
-                        <select
-                          value={u.db_role}
-                          disabled={isSelf || isBusy}
-                          title={isSelf ? 'You cannot change your own role.' : 'Assign role'}
-                          onChange={(e) => void handleRoleChange(u, e.target.value)}
-                          className={`rounded-xl border px-2 py-1 text-[11px] font-semibold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
-                            ROLE_BADGE_CLASS[u.db_role] ?? 'bg-white/80 border-white/95'
-                          }`}
-                        >
-                          {ALL_DB_ROLES.map((r) => (
-                            <option key={r.value} value={r.value}>{r.label}</option>
-                          ))}
-                        </select>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={u.db_role}
+                            disabled={isSelf || isBusy}
+                            title={isSelf ? 'You cannot change your own role.' : 'Assign role'}
+                            onChange={(e) => void handleRoleChange(u, e.target.value)}
+                            className={`rounded-xl border px-2 py-1 text-[11px] font-semibold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
+                              ROLE_BADGE_CLASS[u.db_role] ?? 'bg-white/80 border-white/95'
+                            }`}
+                          >
+                            {ALL_DB_ROLES.map((r) => (
+                              <option key={r.value} value={r.value}>{r.label}</option>
+                            ))}
+                          </select>
+                          {(['HOSPITAL_STAFF', 'DOCTOR', 'PARAMEDIC'].includes(u.db_role)) && hospitalCodes.length > 0 && (
+                            <select
+                              value={u.hospital_code ?? ''}
+                              disabled={isSelf || isBusy}
+                              title="Assign hospital"
+                              onChange={(e) => void handleRoleChange(u, u.db_role, e.target.value || null)}
+                              className="rounded-xl border border-white/95 bg-white/85 px-1.5 py-1 text-[10px] font-semibold text-[#4a3a5c] disabled:opacity-50 cursor-pointer"
+                            >
+                              <option value="">No hospital</option>
+                              {hospitalCodes.map((hc) => (
+                                <option key={hc} value={hc}>{hc}</option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2.5 px-2 whitespace-nowrap">
                         <span

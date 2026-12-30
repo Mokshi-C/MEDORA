@@ -528,11 +528,10 @@ def agents_status(current_user: AuthenticatedUser = Depends(get_current_user)) -
 @app.get("/api/v1/ai/executions")
 def list_executions(
     limit: int = Query(default=20, ge=1, le=100),
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR, Role.HOSPITAL_ADMIN)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     items = _execution_store.list_recent(limit=limit)
-    if current_user.role == Role.HOSPITAL_ADMIN:
-        items = [it for it in items if is_hospital_admin_for(current_user, _execution_hospital_codes(it))]
     return JSONResponse(
         status_code=200,
         content={"items": items},
@@ -542,15 +541,15 @@ def list_executions(
 @app.get("/api/v1/ai/execution/{execution_id}")
 def get_execution(
     execution_id: str,
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR, Role.HOSPITAL_ADMIN)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     rec = _execution_store.get(execution_id)
     if rec is None:
         return JSONResponse(
             status_code=404,
             content={"status": "ERROR", "message": "Execution record not found."},
         )
-    _ensure_execution_read_scope(rec, current_user)
     return JSONResponse(status_code=200, content=rec)
 
 
@@ -558,15 +557,15 @@ def get_execution(
 def get_execution_agent(
     execution_id: str,
     agent_id: str,
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR, Role.HOSPITAL_ADMIN)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     base = _execution_store.get(execution_id)
     if base is None:
         return JSONResponse(
             status_code=404,
             content={"status": "ERROR", "message": "Execution record not found."},
         )
-    _ensure_execution_read_scope(base, current_user)
     rec = _execution_store.get_agent_record(execution_id, agent_id)
     if rec is None:
         return JSONResponse(
@@ -603,12 +602,12 @@ def _authoritative_reviewer_id(body_reviewer_id: Optional[str], user: Authentica
 @app.get("/api/v1/ai/workflows/{execution_id}")
 def get_workflow_overview(
     execution_id: str,
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR, Role.HOSPITAL_ADMIN)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     rec = _execution_store.get(execution_id)
     if rec is None:
         return JSONResponse(status_code=404, content={"status": "ERROR", "message": "Workflow record not found."})
-    _ensure_execution_read_scope(rec, current_user)
     res = rec.get("result") or {}
     return JSONResponse(
         status_code=200,
@@ -644,12 +643,12 @@ def get_workflow_overview(
 @app.get("/api/v1/ai/workflows/{execution_id}/events")
 def get_workflow_events(
     execution_id: str,
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR, Role.HOSPITAL_ADMIN)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     rec = _execution_store.get(execution_id)
     if rec is None:
         return JSONResponse(status_code=404, content={"status": "ERROR", "message": "Workflow record not found."})
-    _ensure_execution_read_scope(rec, current_user)
     return JSONResponse(
         status_code=200,
         content={
@@ -662,28 +661,22 @@ def get_workflow_events(
 
 @app.get("/api/v1/ai/approvals/pending")
 def get_pending_approvals(
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR, Role.HOSPITAL_ADMIN)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     items = _execution_store.list_pending_approvals()
-    if current_user.role == Role.HOSPITAL_ADMIN:
-        scoped: List[Dict[str, Any]] = []
-        for it in items:
-            full = _execution_store.get(str(it.get("execution_id") or ""))
-            if full and is_hospital_admin_for(current_user, _execution_hospital_codes(full)):
-                scoped.append(it)
-        items = scoped
     return JSONResponse(status_code=200, content={"items": items})
 
 
 @app.get("/api/v1/ai/approvals/{execution_id}")
 def get_approval_detail(
     execution_id: str,
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN, Role.DISPATCH_OPERATOR, Role.HOSPITAL_ADMIN)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     rec = _execution_store.get(execution_id)
     if rec is None:
         return JSONResponse(status_code=404, content={"status": "ERROR", "message": "Execution record not found."})
-    _ensure_execution_read_scope(rec, current_user)
     res = rec.get("result") or {}
     disp = res.get("dispatch_recommendation") or {}
     top = disp.get("recommended_hospital")
@@ -1110,21 +1103,12 @@ def list_registered_emergencies(
     limit: int = Query(default=50, ge=1, le=200),
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     items, total = _execution_store.list_emergencies(
         status=emergency_status,
         severity=severity,
         limit=limit,
     )
-    if current_user.role == Role.HOSPITAL_ADMIN:
-        scoped: List[Dict[str, Any]] = []
-        for emg in items:
-            ex_id = emg.get("latest_execution_id")
-            if ex_id:
-                ex_rec = _execution_store.get(str(ex_id))
-                if ex_rec and is_hospital_admin_for(current_user, _execution_hospital_codes(ex_rec)):
-                    scoped.append(emg)
-        items = scoped
-        total = len(items)
     return JSONResponse(status_code=200, content={"items": items, "total": total, "limit": limit})
 
 
@@ -1133,6 +1117,7 @@ def get_registered_emergency(
     emergency_id: str,
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     rec = _execution_store.get_emergency(emergency_id)
     if rec is None:
         return JSONResponse(
@@ -1143,11 +1128,6 @@ def get_registered_emergency(
                 "message": "Emergency record not found.",
             },
         )
-    if current_user.role == Role.HOSPITAL_ADMIN:
-        ex_id = rec.get("latest_execution_id")
-        ex_rec = _execution_store.get(str(ex_id)) if ex_id else None
-        if not ex_rec or not is_hospital_admin_for(current_user, _execution_hospital_codes(ex_rec)):
-            raise HTTPException(status_code=403, detail="You can only view emergencies assigned to your hospital.")
     return JSONResponse(status_code=200, content=rec)
 
 
@@ -2778,8 +2758,9 @@ def orchestrate_full_workflow(
 
 @app.get("/api/v1/ai/db-health")
 def ai_db_health_endpoint(
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     """Real Supabase PostgreSQL SELECT 1 + AI table counts (never exposes credentials)."""
     health = _pg_persistence.health_check()
     code = 200 if health.get("connected") else 503
@@ -2789,8 +2770,9 @@ def ai_db_health_endpoint(
 @app.get("/api/v1/ai/persistence/executions")
 def pg_list_executions_endpoint(
     limit: int = Query(default=50, ge=1, le=200),
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     items = _pg_persistence.list_executions(limit=limit) if _pg_persistence.is_configured else []
     return JSONResponse(status_code=200, content={"source": "supabase_postgresql" if _pg_persistence.is_configured else "unconfigured", "items": items, "total": len(items)})
 
@@ -2800,8 +2782,9 @@ def pg_list_forecasts_endpoint(
     hospital_id: Optional[str] = Query(default=None),
     model_name: Optional[str] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     items = _pg_persistence.list_forecasts(hospital_code=hospital_id, model_name=model_name, limit=limit) if _pg_persistence.is_configured else []
     return JSONResponse(status_code=200, content={"source": "supabase_postgresql" if _pg_persistence.is_configured else "unconfigured", "items": items, "total": len(items)})
 
@@ -2810,16 +2793,18 @@ def pg_list_forecasts_endpoint(
 def pg_list_replanning_endpoint(
     emergency_id: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     items = _pg_persistence.list_replanning_events(emergency_code=emergency_id, limit=limit) if _pg_persistence.is_configured else []
     return JSONResponse(status_code=200, content={"source": "supabase_postgresql" if _pg_persistence.is_configured else "unconfigured", "items": items, "total": len(items)})
 
 
 @app.get("/api/v1/ai/persistence/status")
 def persistence_status_endpoint(
-    current_user: AuthenticatedUser = Depends(require_roles(Role.ADMIN)),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    _ = current_user
     """Report actual durable storage backends (no credentials exposed)."""
     ckpt_count = _checkpointer.count_checkpoints() if hasattr(_checkpointer, "count_checkpoints") else None
     pg_health = _pg_persistence.health_check()

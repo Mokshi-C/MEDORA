@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { DataProvider, useData } from './context/DataContext';
 import { canAccessRoute, type MedoraRole } from './lib/auth';
@@ -54,11 +54,17 @@ const ProtectedRoute: React.FC<{
   // When signed in, enforce role-based route visibility (backend still enforces strictly).
   if (authSession && allowedRoles && !canAccessRoute(authSession.user.role, allowedRoles)) {
     return (
-      <div className="max-w-lg mx-auto mt-16 glass-panel glass-panel-strong rounded-3xl p-8 text-center space-y-3 border border-white/85">
+      <div className="max-w-lg mx-auto mt-16 glass-panel glass-panel-strong rounded-3xl p-8 text-center space-y-4 border border-white/85">
         <h2 className="text-xl font-bold text-[#241931]">Access Restricted</h2>
         <p className="text-sm text-[#564666]">
-          Your account does not have permission to open this page. Please contact your administrator if you need access.
+          Your account ({authSession.user.role.replace(/_/g, ' ')}) does not have permission to open this page. Please contact an administrator if you need access.
         </p>
+        <Link
+          to="/command-centre"
+          className="inline-flex items-center justify-center px-5 py-2.5 rounded-full text-xs font-semibold bg-[#a78bfa] text-white hover:bg-[#9370f7] transition"
+        >
+          Back to Home Desk
+        </Link>
       </div>
     );
   }
@@ -77,12 +83,12 @@ const AnimatedRoutes: React.FC = () => {
         <Route path="/command-centre" element={<ProtectedRoute><PageFrame><CommandCentrePage /></PageFrame></ProtectedRoute>} />
         <Route path="/hospitals" element={<ProtectedRoute><PageFrame><HospitalNetworkPage /></PageFrame></ProtectedRoute>} />
         <Route path="/ambulances" element={<ProtectedRoute><PageFrame><AmbulanceMapPage /></PageFrame></ProtectedRoute>} />
-        <Route path="/allocation" element={<ProtectedRoute allowedRoles={['ADMIN', 'DISPATCH_OPERATOR', 'HOSPITAL_ADMIN']}><PageFrame><PatientAllocationPage /></PageFrame></ProtectedRoute>} />
+        <Route path="/allocation" element={<ProtectedRoute><PageFrame><PatientAllocationPage /></PageFrame></ProtectedRoute>} />
         <Route path="/analytics" element={<ProtectedRoute><PageFrame><ResourceAnalyticsPage /></PageFrame></ProtectedRoute>} />
-        <Route path="/agents" element={<ProtectedRoute allowedRoles={['ADMIN', 'DISPATCH_OPERATOR', 'HOSPITAL_ADMIN']}><PageFrame><AgentActivityPage /></PageFrame></ProtectedRoute>} />
-        <Route path="/replanning" element={<ProtectedRoute allowedRoles={['ADMIN', 'HOSPITAL_ADMIN']}><PageFrame><DynamicReplanningPage /></PageFrame></ProtectedRoute>} />
-        <Route path="/reports" element={<ProtectedRoute allowedRoles={['ADMIN', 'DISPATCH_OPERATOR', 'HOSPITAL_ADMIN']}><PageFrame><ReportsPage /></PageFrame></ProtectedRoute>} />
-        <Route path="/settings" element={<ProtectedRoute allowedRoles={['ADMIN']}><PageFrame><SettingsPage /></PageFrame></ProtectedRoute>} />
+        <Route path="/agents" element={<ProtectedRoute><PageFrame><AgentActivityPage /></PageFrame></ProtectedRoute>} />
+        <Route path="/replanning" element={<ProtectedRoute><PageFrame><DynamicReplanningPage /></PageFrame></ProtectedRoute>} />
+        <Route path="/reports" element={<ProtectedRoute><PageFrame><ReportsPage /></PageFrame></ProtectedRoute>} />
+        <Route path="/settings" element={<ProtectedRoute><PageFrame><SettingsPage /></PageFrame></ProtectedRoute>} />
         <Route path="/admin/users" element={<ProtectedRoute allowedRoles={['ADMIN']}><PageFrame><UserManagementPage /></PageFrame></ProtectedRoute>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

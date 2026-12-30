@@ -7,7 +7,9 @@ import type { BedType, SeverityLevel, SpecialtyKey } from '../types/mediflow';
 import { GlassPanel, MagneticButton } from '../components/GlassEffects';
 
 export const PatientAllocationPage: React.FC = () => {
-  const { enqueueEmergency, enqueueBurst, queue, updateEmergencyStatus, backendHealth } = useData();
+  const { enqueueEmergency, enqueueBurst, queue, updateEmergencyStatus, backendHealth, authSession } = useData();
+  const canDispatch = !authSession || authSession.user.role === 'ADMIN' || authSession.user.role === 'DISPATCH_OPERATOR';
+  const canApprove = !authSession || authSession.user.role === 'ADMIN' || authSession.user.role === 'HOSPITAL_ADMIN';
   const navigate = useNavigate();
   const [patientId, setPatientId] = useState('P-1042');
   const [emergencyId, setEmergencyId] = useState(`EMG-${Math.floor(1000 + Math.random() * 9000)}`);
@@ -57,11 +59,19 @@ export const PatientAllocationPage: React.FC = () => {
             Register an emergency patient and find the best matching hospital. Staff must confirm urgency and approve every assignment.
           </p>
         </div>
-        <MagneticButton variant="glass" onClick={() => enqueueBurst(5)}>
-          <Zap className="w-4 h-4 text-pink-500" />
-          Add 5 Sample Cases
-        </MagneticButton>
+        {canDispatch && (
+          <MagneticButton variant="glass" onClick={() => enqueueBurst(5)}>
+            <Zap className="w-4 h-4 text-pink-500" />
+            Add 5 Sample Cases
+          </MagneticButton>
+        )}
       </div>
+
+      {!canDispatch && (
+        <GlassPanel variant="subtle" reflect={false} className="rounded-2xl px-4 py-2.5 text-xs text-[#4a3a5c] border border-[#a78bfa]/30">
+          <strong>Read-Only View:</strong> You can monitor emergency requests and the approval queue. Only Dispatch Operators and Administrators can register new emergencies.
+        </GlassPanel>
+      )}
 
       <div className="grid xl:grid-cols-12 gap-5">
         <GlassPanel variant="strong" reflect={false} className="xl:col-span-5 rounded-3xl p-6">
@@ -208,9 +218,15 @@ export const PatientAllocationPage: React.FC = () => {
               </div>
             )}
 
-            <MagneticButton type="submit" variant="primary" className="w-full">
-              Find Recommended Hospitals
-            </MagneticButton>
+            {canDispatch ? (
+              <MagneticButton type="submit" variant="primary" className="w-full">
+                Find Recommended Hospitals
+              </MagneticButton>
+            ) : (
+              <div className="rounded-xl bg-slate-500/8 border border-slate-400/25 px-3 py-2 text-xs text-slate-600 text-center">
+                Submitting requests is restricted to Dispatch Operators and Administrators.
+              </div>
+            )}
           </form>
         </GlassPanel>
 
@@ -253,7 +269,7 @@ export const PatientAllocationPage: React.FC = () => {
                   </div>
                 </div>
 
-                {q.status === 'AWAITING_HUMAN_APPROVAL' && (
+                {canApprove && q.status === 'AWAITING_HUMAN_APPROVAL' && (
                   <div className="flex gap-2">
                     <button
                       type="button"
