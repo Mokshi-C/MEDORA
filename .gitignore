@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Environment files
 .env
 .env.*
@@ -22,9 +23,18 @@ __pycache__/
 .venv/
 venv/
 env/
+=======
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+>>>>>>> origin/integration
 
-# Node
+# Frontend
 node_modules/
+<<<<<<< HEAD
 frontend/dist/
 frontend/.vite/
 
@@ -56,3 +66,13 @@ __pycache__/
 hospital_intelligence_output/
 phase8_output/
 phase8_validation/
+=======
+dist/
+.vite/
+*.tsbuildinfo
+
+# Environment
+.env
+.env.*
+!.env.example
+>>>>>>> origin/integration

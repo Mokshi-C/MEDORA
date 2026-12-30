@@ -1,4 +1,5 @@
 """MediFlow AI — Phase 6 LangGraph Multi-Agent Orchestrator."""
+<<<<<<< HEAD
 import os
 import sys
 
@@ -7,6 +8,8 @@ if sys.platform == "win32" and os.environ.get("MEDORA_ALLOW_PYARROW") != "1":
     # with OR-Tools 9.15 CP-SAT native DLLs on Windows. Zero impact on Linux/Docker/Colab.
     sys.modules.setdefault("pyarrow", None)
 
+=======
+>>>>>>> origin/integration
 from .checkpoint import (
     DuplicateWorkflowExecutionError,
     WorkflowExecutionRegistry,

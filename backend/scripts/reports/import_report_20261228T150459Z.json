@@ -1,0 +1,138 @@
+{
+  "mode": "execute",
+  "status": "IMPORT_COMMITTED_PASS",
+  "executed_at_utc": "2026-12-28T15:04:36.136922+00:00",
+  "zip_path": "C:\\Users\\MOKSHITHA\\OneDrive\\Desktop\\MediFlow\\mediflow_synthetic_data.zip",
+  "supabase_auth_touched": false,
+  "validation": {
+    "row_counts": {
+      "hospitals": 50,
+      "patients": 500,
+      "hospital_resources": 550,
+      "users": 280,
+      "ambulances": 150,
+      "emergencies": 500,
+      "hospital_staff": 374,
+      "allocations": 300,
+      "audit_logs": 2517,
+      "hospital_responses": 214
+    },
+    "total_rows": 5435,
+    "fk_references_verified": 8248,
+    "synthetic_auth_users_count": 280,
+    "synthetic_email_domain": "@mediflow-demo.local"
+  },
+  "db_preflight": {
+    "alembic_revision": "8c2d9a41e7f0",
+    "locks_acquired": true,
+    "lock_mode": "SHARE ROW EXCLUSIVE",
+    "locked_tables": [
+      "hospitals",
+      "patients",
+      "hospital_resources",
+      "users",
+      "ambulances",
+      "emergencies",
+      "hospital_staff",
+      "allocations",
+      "audit_logs",
+      "hospital_responses"
+    ],
+    "transaction_timeouts": {
+      "lock_timeout": "15s",
+      "statement_timeout": "60s",
+      "idle_in_transaction_session_timeout": "60s"
+    },
+    "pre_import_counts": {
+      "hospitals": 0,
+      "patients": 0,
+      "hospital_resources": 0,
+      "users": 0,
+      "ambulances": 0,
+      "emergencies": 0,
+      "hospital_staff": 0,
+      "allocations": 0,
+      "audit_logs": 0,
+      "hospital_responses": 0
+    }
+  },
+  "batch_plan": {
+    "hospitals": {
+      "columns": 19,
+      "batch_size": 500,
+      "batches": 1,
+      "max_bound_params": 950
+    },
+    "patients": {
+      "columns": 15,
+      "batch_size": 500,
+      "batches": 1,
+      "max_bound_params": 7500
+    },
+    "hospital_resources": {
+      "columns": 11,
+      "batch_size": 500,
+      "batches": 2,
+      "max_bound_params": 5500
+    },
+    "users": {
+      "columns": 10,
+      "batch_size": 500,
+      "batches": 1,
+      "max_bound_params": 2800
+    },
+    "ambulances": {
+      "columns": 15,
+      "batch_size": 500,
+      "batches": 1,
+      "max_bound_params": 2250
+    },
+    "emergencies": {
+      "columns": 20,
+      "batch_size": 500,
+      "batches": 1,
+      "max_bound_params": 10000
+    },
+    "hospital_staff": {
+      "columns": 16,
+      "batch_size": 500,
+      "batches": 1,
+      "max_bound_params": 5984
+    },
+    "allocations": {
+      "columns": 20,
+      "batch_size": 500,
+      "batches": 1,
+      "max_bound_params": 6000
+    },
+    "audit_logs": {
+      "columns": 14,
+      "batch_size": 500,
+      "batches": 6,
+      "max_bound_params": 7000
+    },
+    "hospital_responses": {
+      "columns": 11,
+      "batch_size": 500,
+      "batches": 1,
+      "max_bound_params": 2354
+    }
+  },
+  "post_verify": {
+    "db_counts": {
+      "hospitals": 50,
+      "patients": 500,
+      "hospital_resources": 550,
+      "users": 280,
+      "ambulances": 150,
+      "emergencies": 500,
+      "hospital_staff": 374,
+      "allocations": 300,
+      "audit_logs": 2517,
+      "hospital_responses": 214
+    },
+    "resource_consistency_failures": 0,
+    "cross_hospital_resource_mismatches": 0
+  },
+  "total_elapsed_seconds": 23.25
+}

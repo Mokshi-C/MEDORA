@@ -71,6 +71,7 @@ def create_dev_checkpointer() -> Any:
     return MemorySaver()
 
 
+<<<<<<< HEAD
 def create_persistent_checkpointer(
     sqlite_path: Path | str,
     *,
@@ -120,6 +121,8 @@ def create_persistent_checkpointer(
     return PersistentSQLiteSaver(sqlite_path)
 
 
+=======
+>>>>>>> origin/integration
 def make_thread_config(workflow_id: str) -> Dict[str, Dict[str, str]]:
     """Build standard LangGraph checkpointer ``configurable`` thread config."""
     cleaned = workflow_id.strip()
@@ -223,7 +226,10 @@ __all__ = [
     "WorkflowExecutionRegistry",
     "build_resume_metadata",
     "create_dev_checkpointer",
+<<<<<<< HEAD
     "create_persistent_checkpointer",
+=======
+>>>>>>> origin/integration
     "deserialize_workflow_state",
     "load_checkpoint_snapshot",
     "load_orchestrated_report",
