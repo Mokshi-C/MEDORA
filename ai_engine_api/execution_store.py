@@ -1,0 +1,588 @@
+"""Persistent SQLite-backed execution store, standardized agent records, and WebSocket hub.
+
+Persists executions, agent I/O, communication transitions, approval decisions,
+and UTC timelines in a local SQLite database outside ``mediflow_output/`` so
+workflow history and duplicate-approval guards survive server restarts.
+Durable production PostgreSQL persistence belongs to Member 2's backend layer.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
+
+from fastapi import WebSocket
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+STATE_DB_PATH = PROJECT_ROOT / "ai_engine_api_state" / "medora_executions.db"
+
+AGENT_META: Dict[str, Dict[str, str]] = {
+    "emergency_intelligence": {
+        "name": "Emergency Assessment (Emergency Intelligence Agent)",
+        "description": "Validates incoming emergency payload, clinician-confirmed severity, specialty, bed type, and coordinates.",
+    },
+    "hospital_intelligence": {
+        "name": "Hospital Availability (Hospital Intelligence Agent)",
+        "description": "Evaluates operational status, observed capacity, and runs all 3 trained XGBoost pipelines (+3h forecasts).",
+    },
+    "intelligent_dispatch": {
+        "name": "Hospital Recommendation (Intelligent Dispatch Agent)",
+        "description": "Applies hard medical compatibility checks, Haversine straight-line distance, and explainable hospital ranking.",
+    },
+    "resource_optimization": {
+        "name": "Resource Allocation (Resource Optimization Engine)",
+        "description": "Runs Phase 5 shared-resource constraints and Google OR-Tools CP-SAT multi-patient optimization.",
+    },
+    "dynamic_replanning": {
+        "name": "Alternative Hospital Planning (Dynamic Replanning Agent)",
+        "description": "Detects hospital closures/capacity changes, deduplicates events, and triggers reassessment when needed.",
+    },
+}
+
+DEFAULT_AGENT_KEYS = tuple(AGENT_META.keys())
+
+
+def _empty_agent_record(agent_id: str, execution_id: str) -> Dict[str, Any]:
+    meta = AGENT_META.get(agent_id, {"name": agent_id, "description": ""})
+    return {
+        "agent_id": agent_id,
+        "agent_name": meta["name"],
+        "description": meta["description"],
+        "execution_id": execution_id,
+        "status": "not_executed",
+        "input": None,
+        "processing_details": None,
+        "output": None,
+        "logs": [],
+        "started_at": None,
+        "completed_at": None,
+        "duration_ms": None,
+        "error": None,
+    }
+
+
+class ExecutionStore:
+    """Thread-safe execution, approval & workflow store with SQLite restart persistence."""
+
+    def __init__(self, db_path: Path = STATE_DB_PATH, max_records: int = 200) -> None:
+        self._lock = threading.Lock()
+        self._max_records = max_records
+        self._db_path = Path(db_path)
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._executions: Dict[str, Dict[str, Any]] = {}
+        self._order: List[str] = []
+        self._latest_agent_statuses: Dict[str, str] = {k: "idle" for k in DEFAULT_AGENT_KEYS}
+        self._latest_execution_id: Optional[str] = None
+        self._init_db()
+        self._load_from_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(str(self._db_path), timeout=10)
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS executions (
+                    execution_id TEXT PRIMARY KEY,
+                    created_at_utc TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS emergencies (
+                    emergency_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    registered_at_utc TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS ix_emergencies_status_registered ON emergencies (status, registered_at_utc DESC)"
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hospital_overrides (
+                    hospital_id TEXT PRIMARY KEY,
+                    updated_at_utc TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.commit()
+
+    def _load_from_db(self) -> None:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT execution_id, payload_json FROM executions ORDER BY created_at_utc ASC"
+            ).fetchall()
+        for eid, raw in rows[-self._max_records:]:
+            try:
+                rec = json.loads(raw)
+                self._executions[eid] = rec
+                self._order.append(eid)
+            except Exception:
+                continue
+        if self._order:
+            latest = self._order[-1]
+            self._latest_execution_id = latest
+            self._latest_agent_statuses = dict(
+                self._executions[latest].get("agent_statuses", {k: "idle" for k in DEFAULT_AGENT_KEYS})
+            )
+
+    def _persist(self, rec: Dict[str, Any]) -> None:
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO executions (execution_id, created_at_utc, payload_json)
+                    VALUES (?, ?, ?)
+                    """,
+                    (rec["execution_id"], rec["created_at_utc"], json.dumps(rec)),
+                )
+                conn.commit()
+        except Exception:
+            pass
+
+    def create(self, execution_id: str, emergency_id: str, workflow_id: str) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        rec: Dict[str, Any] = {
+            "execution_id": execution_id,
+            "emergency_id": emergency_id,
+            "workflow_id": workflow_id,
+            "status": "running",
+            "approval_status": "pending",
+            "created_at_utc": now,
+            "updated_at_utc": now,
+            "completed_at_utc": None,
+            "total_duration_ms": None,
+            "agent_statuses": {k: "idle" for k in DEFAULT_AGENT_KEYS},
+            "agents": {k: _empty_agent_record(k, execution_id) for k in DEFAULT_AGENT_KEYS},
+            "transitions": [],
+            "timeline": [],
+            "decision_history": [],
+            "result": None,
+        }
+        with self._lock:
+            self._executions[execution_id] = rec
+            self._order.append(execution_id)
+            if len(self._order) > self._max_records:
+                oldest = self._order.pop(0)
+                self._executions.pop(oldest, None)
+            self._latest_execution_id = execution_id
+            self._latest_agent_statuses = dict(rec["agent_statuses"])
+            self._persist(rec)
+        return rec
+
+    def set_agent_record(
+        self,
+        execution_id: str,
+        agent_id: str,
+        *,
+        status: str,
+        input_data: Any = None,
+        processing_details: Optional[Dict[str, Any]] = None,
+        output_data: Any = None,
+        started_at: Optional[str] = None,
+        completed_at: Optional[str] = None,
+        duration_ms: Optional[float] = None,
+        error: Optional[str] = None,
+    ) -> None:
+        with self._lock:
+            rec = self._executions.get(execution_id)
+            if rec is None:
+                return
+            agent_rec = rec["agents"].setdefault(agent_id, _empty_agent_record(agent_id, execution_id))
+            agent_rec["status"] = status
+            if input_data is not None:
+                agent_rec["input"] = input_data
+            if processing_details is not None:
+                agent_rec["processing_details"] = processing_details
+            if output_data is not None:
+                agent_rec["output"] = output_data
+            if started_at is not None:
+                agent_rec["started_at"] = started_at
+            if completed_at is not None:
+                agent_rec["completed_at"] = completed_at
+            if duration_ms is not None:
+                agent_rec["duration_ms"] = round(float(duration_ms), 2)
+            agent_rec["error"] = error
+            rec["agent_statuses"][agent_id] = status
+            if self._latest_execution_id == execution_id:
+                self._latest_agent_statuses = dict(rec["agent_statuses"])
+            self._persist(rec)
+
+    def record_transition(
+        self,
+        execution_id: str,
+        source_agent: str,
+        destination_agent: str,
+        data_transferred: str,
+        status: str = "completed",
+    ) -> None:
+        with self._lock:
+            rec = self._executions.get(execution_id)
+            if rec is None:
+                return
+            rec.setdefault("transitions", []).append(
+                {
+                    "source_agent": source_agent,
+                    "destination_agent": destination_agent,
+                    "data_transferred": data_transferred,
+                    "status": status,
+                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            self._persist(rec)
+
+    def record_decision(
+        self,
+        execution_id: str,
+        approval_status: str,
+        decision_entry: Dict[str, Any],
+        workflow_status: str,
+    ) -> Optional[Dict[str, Any]]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            rec = self._executions.get(execution_id)
+            if rec is None:
+                return None
+            rec["approval_status"] = approval_status
+            rec["status"] = workflow_status
+            rec["updated_at_utc"] = now
+            if approval_status in ("approved", "rejected", "escalated_external", "cancelled"):
+                rec["completed_at_utc"] = now
+            rec.setdefault("decision_history", []).append(decision_entry)
+            self._persist(rec)
+            return rec
+
+    def record_event(
+        self,
+        execution_id: str,
+        event_type: str,
+        message: str,
+        agent: Optional[str] = None,
+        agent_status: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        event = {
+            "execution_id": execution_id,
+            "event_type": event_type,
+            "agent": agent,
+            "status": agent_status,
+            "message": message,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "details": details or {},
+        }
+        with self._lock:
+            rec = self._executions.get(execution_id)
+            if rec is not None:
+                rec["timeline"].append(event)
+                rec["updated_at_utc"] = event["timestamp_utc"]
+                if agent:
+                    agent_rec = rec["agents"].setdefault(agent, _empty_agent_record(agent, execution_id))
+                    agent_rec["logs"].append(
+                        {
+                            "timestamp_utc": event["timestamp_utc"],
+                            "event_type": event_type,
+                            "status": agent_status,
+                            "message": message,
+                        }
+                    )
+                    if agent_status:
+                        rec["agent_statuses"][agent] = agent_status
+                        agent_rec["status"] = agent_status
+                if self._latest_execution_id == execution_id:
+                    self._latest_agent_statuses = dict(rec["agent_statuses"])
+                self._persist(rec)
+        return event
+
+    def finalize(self, execution_id: str, status: str, result: Dict[str, Any]) -> None:
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        with self._lock:
+            rec = self._executions.get(execution_id)
+            if rec is not None:
+                rec["status"] = status
+                rec["updated_at_utc"] = now_iso
+                rec["completed_at_utc"] = now_iso
+                try:
+                    start_dt = datetime.fromisoformat(rec["created_at_utc"].replace("Z", "+00:00"))
+                    rec["total_duration_ms"] = round((now - start_dt).total_seconds() * 1000.0, 2)
+                except Exception:
+                    rec["total_duration_ms"] = None
+                rec["result"] = result
+                self._persist(rec)
+
+    def get(self, execution_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            return self._executions.get(execution_id)
+
+    def get_agent_record(self, execution_id: str, agent_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            rec = self._executions.get(execution_id)
+            if rec is None:
+                return None
+            return rec["agents"].get(agent_id) or _empty_agent_record(agent_id, execution_id)
+
+    def list_pending_approvals(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            out: List[Dict[str, Any]] = []
+            for eid in reversed(self._order):
+                rec = self._executions.get(eid)
+                if not rec:
+                    continue
+                if rec.get("approval_status") == "pending" and rec.get("status") == "awaiting_human_approval":
+                    res = rec.get("result") or {}
+                    emg = res.get("emergency_assessment") or {}
+                    disp = res.get("dispatch_recommendation") or {}
+                    top = disp.get("recommended_hospital")
+                    out.append(
+                        {
+                            "execution_id": rec["execution_id"],
+                            "workflow_id": rec["workflow_id"],
+                            "emergency_id": rec["emergency_id"],
+                            "patient_id": emg.get("patient_id"),
+                            "severity": emg.get("clinician_confirmed_severity"),
+                            "required_specialty": emg.get("required_specialty"),
+                            "required_bed_type": emg.get("required_bed_type"),
+                            "requires_icu": emg.get("requires_icu"),
+                            "requires_ventilator": emg.get("requires_ventilator"),
+                            "recommended_hospital_id": top.get("hospital_id") if isinstance(top, dict) else None,
+                            "distance_km": top.get("distance_km") if isinstance(top, dict) else None,
+                            "approval_status": rec.get("approval_status"),
+                            "created_at_utc": rec.get("created_at_utc"),
+                        }
+                    )
+            return out
+
+    def list_recent(self, limit: int = 20) -> List[Dict[str, Any]]:
+        with self._lock:
+            ids = list(reversed(self._order[-limit:]))
+            return [
+                {
+                    "execution_id": self._executions[eid]["execution_id"],
+                    "emergency_id": self._executions[eid]["emergency_id"],
+                    "workflow_id": self._executions[eid]["workflow_id"],
+                    "status": self._executions[eid]["status"],
+                    "approval_status": self._executions[eid].get("approval_status", "pending"),
+                    "created_at_utc": self._executions[eid]["created_at_utc"],
+                    "completed_at_utc": self._executions[eid]["completed_at_utc"],
+                    "agent_statuses": dict(self._executions[eid]["agent_statuses"]),
+                }
+                for eid in ids
+                if eid in self._executions
+            ]
+
+    def get_agents_status(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "latest_execution_id": self._latest_execution_id,
+                "agents": dict(self._latest_agent_statuses),
+                "total_executions_recorded": len(self._executions),
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            }
+
+    # ------------------------------------------------------------------
+    # Persistent Emergency Registration Registry (SQLite-backed)
+    # ------------------------------------------------------------------
+
+    def register_emergency(self, record: Dict[str, Any]) -> Dict[str, Any]:
+        """Insert a validated emergency record; raises ValueError on duplicate ID."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        eid = str(record["emergency_id"]).strip()
+        stored: Dict[str, Any] = {
+            **record,
+            "emergency_id": eid,
+            "status": str(record.get("status") or "registered"),
+            "registered_at_utc": record.get("registered_at_utc") or now_iso,
+            "updated_at_utc": now_iso,
+            "latest_execution_id": record.get("latest_execution_id"),
+            "latest_workflow_id": record.get("latest_workflow_id"),
+            "latest_optimization_id": record.get("latest_optimization_id"),
+            "error_message": record.get("error_message"),
+        }
+        with self._lock:
+            try:
+                with self._connect() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO emergencies (
+                            emergency_id, status, severity, registered_at_utc, updated_at_utc, payload_json
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            eid,
+                            stored["status"],
+                            str(stored["severity"]),
+                            stored["registered_at_utc"],
+                            stored["updated_at_utc"],
+                            json.dumps(stored),
+                        ),
+                    )
+                    conn.commit()
+            except sqlite3.IntegrityError as exc:
+                raise ValueError(f"Emergency with emergency_id '{eid}' is already registered.") from exc
+        return stored
+
+    def get_emergency(self, emergency_id: str) -> Optional[Dict[str, Any]]:
+        eid = str(emergency_id).strip()
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT payload_json FROM emergencies WHERE emergency_id = ?",
+                    (eid,),
+                ).fetchone()
+        if row is None:
+            return None
+        return json.loads(row[0])
+
+    def list_emergencies(
+        self,
+        *,
+        status: Optional[str] = None,
+        severity: Optional[str] = None,
+        limit: int = 50,
+    ) -> tuple[List[Dict[str, Any]], int]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if severity:
+            clauses.append("severity = ?")
+            params.append(severity)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            with self._connect() as conn:
+                total = int(
+                    conn.execute(f"SELECT COUNT(*) FROM emergencies {where_sql}", params).fetchone()[0]
+                )
+                rows = conn.execute(
+                    f"SELECT payload_json FROM emergencies {where_sql} ORDER BY registered_at_utc DESC LIMIT ?",
+                    [*params, int(limit)],
+                ).fetchall()
+        return [json.loads(r[0]) for r in rows], total
+
+    def update_emergency(self, emergency_id: str, **updates: Any) -> Optional[Dict[str, Any]]:
+        eid = str(emergency_id).strip()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT payload_json FROM emergencies WHERE emergency_id = ?",
+                    (eid,),
+                ).fetchone()
+                if row is None:
+                    return None
+                rec = json.loads(row[0])
+                rec.update(updates)
+                rec["updated_at_utc"] = now_iso
+                conn.execute(
+                    """
+                    UPDATE emergencies
+                    SET status = ?, severity = ?, updated_at_utc = ?, payload_json = ?
+                    WHERE emergency_id = ?
+                    """,
+                    (
+                        str(rec.get("status") or "registered"),
+                        str(rec.get("severity") or ""),
+                        now_iso,
+                        json.dumps(rec),
+                        eid,
+                    ),
+                )
+                conn.commit()
+        return rec
+
+    # ------------------------------------------------------------------
+    # Persistent Hospital Status & Capacity Overrides (SQLite-backed)
+    # ------------------------------------------------------------------
+
+    def upsert_hospital_override(self, hospital_id: str, changes: Dict[str, Any]) -> Dict[str, Any]:
+        """Merge and persist status/resource overrides without mutating source CSVs."""
+        hid = str(hospital_id).strip().upper()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT payload_json FROM hospital_overrides WHERE hospital_id = ?",
+                    (hid,),
+                ).fetchone()
+                current = json.loads(row[0]) if row else {"hospital_id": hid}
+                current.update(changes)
+                current["hospital_id"] = hid
+                current["updated_at_utc"] = now_iso
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO hospital_overrides (hospital_id, updated_at_utc, payload_json)
+                    VALUES (?, ?, ?)
+                    """,
+                    (hid, now_iso, json.dumps(current)),
+                )
+                conn.commit()
+        return current
+
+    def get_hospital_overrides(self) -> Dict[str, Dict[str, Any]]:
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT hospital_id, payload_json FROM hospital_overrides"
+                ).fetchall()
+        return {hid: json.loads(raw) for hid, raw in rows}
+
+    def clear_hospital_override(self, hospital_id: str) -> bool:
+        hid = str(hospital_id).strip().upper()
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "DELETE FROM hospital_overrides WHERE hospital_id = ?",
+                    (hid,),
+                )
+                conn.commit()
+        return cur.rowcount > 0
+
+
+class WebSocketManager:
+    """Async WebSocket hub pushing live execution events to connected UI clients."""
+
+    def __init__(self) -> None:
+        self._connections: Set[WebSocket] = set()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self._connections.add(ws)
+
+    def disconnect(self, ws: WebSocket) -> None:
+        self._connections.discard(ws)
+
+    async def broadcast(self, event: Dict[str, Any]) -> None:
+        dead: List[WebSocket] = []
+        for ws in list(self._connections):
+            try:
+                await ws.send_json(event)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self._connections.discard(ws)
+
+    def broadcast_threadsafe(self, event: Dict[str, Any]) -> None:
+        if self._loop is None or not self._connections:
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(self.broadcast(event), self._loop)
+        except Exception:
+            pass

@@ -1,0 +1,44 @@
+{
+  "mode": "dry_run_live",
+  "status": "DRY_RUN_LIVE_PASS",
+  "executed_at_utc": "2026-12-28T15:02:26.974611+00:00",
+  "zip_path": "C:\\Users\\MOKSHITHA\\OneDrive\\Desktop\\MediFlow\\mediflow_synthetic_data.zip",
+  "supabase_auth_touched": false,
+  "validation": {
+    "row_counts": {
+      "hospitals": 50,
+      "patients": 500,
+      "hospital_resources": 550,
+      "users": 280,
+      "ambulances": 150,
+      "emergencies": 500,
+      "hospital_staff": 374,
+      "allocations": 300,
+      "audit_logs": 2517,
+      "hospital_responses": 214
+    },
+    "total_rows": 5435,
+    "fk_references_verified": 8248,
+    "synthetic_auth_users_count": 280,
+    "synthetic_email_domain": "@mediflow-demo.local"
+  },
+  "db_preflight": {
+    "alembic_revision": "8c2d9a41e7f0",
+    "locks_acquired": false,
+    "lock_mode": null,
+    "locked_tables": [],
+    "transaction_timeouts": {},
+    "pre_import_counts": {
+      "hospitals": 0,
+      "patients": 0,
+      "hospital_resources": 0,
+      "users": 0,
+      "ambulances": 0,
+      "emergencies": 0,
+      "hospital_staff": 0,
+      "allocations": 0,
+      "audit_logs": 0,
+      "hospital_responses": 0
+    }
+  }
+}

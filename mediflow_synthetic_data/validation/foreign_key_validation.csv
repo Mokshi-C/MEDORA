@@ -1,0 +1,17 @@
+source_table,source_column,target_table,checked_references,orphan_count,status
+hospital_resources,hospital_id,hospitals,550,0,PASS
+users,hospital_id,hospitals,260,0,PASS
+ambulances,home_hospital_id,hospitals,150,0,PASS
+ambulances,assigned_paramedic_id,users,130,0,PASS
+emergencies,patient_id,patients,500,0,PASS
+emergencies,reported_by_user_id,users,500,0,PASS
+allocations,emergency_id,emergencies,300,0,PASS
+allocations,hospital_id,hospitals,300,0,PASS
+allocations,resource_id,hospital_resources,300,0,PASS
+allocations,ambulance_id,ambulances,300,0,PASS
+allocations,created_by_user_id,users,300,0,PASS
+hospital_responses,allocation_id,allocations,214,0,PASS
+hospital_responses,hospital_id,hospitals,214,0,PASS
+hospital_responses,responded_by_user_id,users,214,0,PASS
+audit_logs,actor_user_id,users,1675,0,PASS
+audit_logs,emergency_id,emergencies,1917,0,PASS

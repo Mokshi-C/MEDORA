@@ -1,0 +1,25 @@
+{
+  "mode": "dry_run_offline",
+  "status": "DRY_RUN_OFFLINE_PASS",
+  "executed_at_utc": "2026-12-28T14:31:15.379595+00:00",
+  "zip_path": "C:\\Users\\MOKSHITHA\\OneDrive\\Desktop\\MediFlow\\mediflow_synthetic_data.zip",
+  "supabase_auth_touched": false,
+  "validation": {
+    "row_counts": {
+      "hospitals": 50,
+      "patients": 500,
+      "hospital_resources": 550,
+      "users": 280,
+      "ambulances": 150,
+      "emergencies": 500,
+      "hospital_staff": 374,
+      "allocations": 300,
+      "audit_logs": 2517,
+      "hospital_responses": 214
+    },
+    "total_rows": 5435,
+    "fk_references_verified": 8248,
+    "synthetic_auth_users_count": 280,
+    "synthetic_email_domain": "@mediflow-demo.local"
+  }
+}
