@@ -230,12 +230,7 @@ export const SpatialShell: React.FC<{ children: ReactNode }> = ({ children }) =>
                       className="w-5 h-5 rounded-full object-cover border border-white"
                     />
                   )}
-                  <span>
-                    {sessionUser.name}
-                    <span className="ml-1.5 text-[10px] font-medium text-[#7c5cd6]">
-                      ({sessionUser.role})
-                    </span>
-                  </span>
+                  <span>{sessionUser.name}</span>
                 </span>
                 <button
                   type="button"
