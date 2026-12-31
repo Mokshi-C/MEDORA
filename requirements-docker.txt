@@ -1,3 +1,8 @@
 -r requirements.txt
+
 fastapi==0.141.1
 uvicorn==0.52.1
+SQLAlchemy==2.1.10
+pg8000==1.31.8
+cryptography==51.0.1
+argon2-cffi
