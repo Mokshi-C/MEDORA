@@ -2,14 +2,15 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, CheckCircle2, ShieldCheck, Siren, XCircle, Zap } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { canApproveExecutions } from '../lib/auth';
 import { friendlyStatus } from '../lib/labels';
 import type { BedType, SeverityLevel, SpecialtyKey } from '../types/mediflow';
 import { GlassPanel, MagneticButton } from '../components/GlassEffects';
 
 export const PatientAllocationPage: React.FC = () => {
-  const { enqueueEmergency, enqueueBurst, queue, updateEmergencyStatus, backendHealth, authSession } = useData();
+  const { enqueueEmergency, enqueueBurst, queue, updateEmergencyStatus, backendHealth, authSession, isAdminView } = useData();
   const canDispatch = true;
-  const canApprove = !authSession || authSession.user.role === 'ADMIN' || authSession.user.role === 'HOSPITAL_ADMIN';
+  const canApprove = canApproveExecutions(authSession?.user.role);
   const navigate = useNavigate();
   const [patientId, setPatientId] = useState('P-1042');
   const [emergencyId, setEmergencyId] = useState(`EMG-${Math.floor(1000 + Math.random() * 9000)}`);
@@ -19,6 +20,9 @@ export const PatientAllocationPage: React.FC = () => {
   const [bedType, setBedType] = useState<BedType>('icu');
   const [requiresIcu, setRequiresIcu] = useState(true);
   const [requiresVentilator, setRequiresVentilator] = useState(true);
+  const [requiresOxygen, setRequiresOxygen] = useState(false);
+  const [patientCondition, setPatientCondition] = useState('');
+  const [operationalNotes, setOperationalNotes] = useState('');
   const [latitude, setLatitude] = useState('13.0827');
   const [longitude, setLongitude] = useState('80.2707');
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -33,6 +37,9 @@ export const PatientAllocationPage: React.FC = () => {
       bedType,
       requiresIcu: bedType === 'icu' ? true : requiresIcu,
       requiresVentilator,
+      requiresOxygen,
+      patientCondition,
+      operationalNotes,
       clinicianId,
       latitude: Number(latitude),
       longitude: Number(longitude),
@@ -59,7 +66,7 @@ export const PatientAllocationPage: React.FC = () => {
             Register an emergency patient and find the best matching hospital. Staff must confirm urgency and approve every assignment.
           </p>
         </div>
-        {canDispatch && (
+        {isAdminView && canDispatch && (
           <MagneticButton variant="glass" onClick={() => enqueueBurst(5)}>
             <Zap className="w-4 h-4 text-pink-500" />
             Add 5 Sample Cases
@@ -68,7 +75,7 @@ export const PatientAllocationPage: React.FC = () => {
       </div>
 
       <div className="grid xl:grid-cols-12 gap-5">
-        <GlassPanel variant="strong" reflect={false} className="xl:col-span-5 rounded-3xl p-6">
+        <GlassPanel id="intake" variant="strong" reflect={false} className="xl:col-span-5 rounded-3xl p-6">
           <div className="flex items-center gap-2 mb-4 text-base font-bold text-slate-900">
             <Siren className="w-5 h-5 text-pink-500" />
             Register Emergency Request
@@ -171,7 +178,40 @@ export const PatientAllocationPage: React.FC = () => {
                   />
                   Requires Ventilator
                 </label>
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={requiresOxygen}
+                    onChange={(e) => setRequiresOxygen(e.target.checked)}
+                  />
+                  Requires Oxygen
+                </label>
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Patient Condition
+              </label>
+              <input
+                value={patientCondition}
+                onChange={(e) => setPatientCondition(e.target.value)}
+                placeholder="e.g., Acute chest pain, road accident trauma"
+                className="w-full rounded-xl bg-white/80 border border-white/90 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-pink-400/50"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Additional Clinical Notes
+              </label>
+              <textarea
+                rows={2}
+                value={operationalNotes}
+                onChange={(e) => setOperationalNotes(e.target.value)}
+                placeholder="Optional handover details for the receiving hospital"
+                className="w-full rounded-xl bg-white/80 border border-white/90 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-pink-400/50"
+              />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -228,11 +268,11 @@ export const PatientAllocationPage: React.FC = () => {
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2 font-bold text-slate-900">
               <ShieldCheck className="w-5 h-5 text-emerald-600" />
-              Human Approval Review Queue ({queue.length})
+              Approval Required Queue ({queue.length})
             </div>
           </div>
 
-          <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
+          <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1 medora-scroll">
             {queue.map((q) => (
               <div
                 key={q.id}
@@ -253,9 +293,18 @@ export const PatientAllocationPage: React.FC = () => {
                       <>
                         Recommended: <strong>{q.recommendedHospitalId}</strong> ({q.recommendedHospitalName}) ·{' '}
                         {q.distanceKm} km away · {q.compatibleCount} suitable
+                        {q.availableGeneralBeds !== null && q.availableGeneralBeds !== undefined && (
+                          <> · Open: {q.availableGeneralBeds} Gen / {q.availableIcuBeds ?? '—'} ICU / {q.availableVentilators ?? '—'} Vent</>
+                        )}
                       </>
                     ) : (
-                      <span>{q.status === 'EVALUATING' ? 'Checking 50 hospitals…' : 'No matching hospital found. Please review manually.'}</span>
+                      <span>
+                        {q.status === 'EVALUATING'
+                          ? 'Checking 50 hospitals…'
+                          : q.status === 'ASSESSMENT_PENDING'
+                            ? 'Assessment Pending'
+                            : 'No matching hospital found. Please review manually.'}
+                      </span>
                     )}
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">

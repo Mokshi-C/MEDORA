@@ -315,6 +315,45 @@ class PersistentSQLiteSaver(BaseCheckpointSaver[str]):
                 )
             self._conn.commit()
 
+    def clear_failed_resume_writes(self, thread_id: str) -> int:
+        """Remove poisoned ``__resume__`` / ``__error__`` writes on the latest checkpoint if errored."""
+        tid = str(thread_id)
+        with self._lock:
+            latest = self._conn.execute(
+                """
+                SELECT checkpoint_ns, checkpoint_id
+                FROM lg_checkpoints
+                WHERE thread_id = ?
+                ORDER BY checkpoint_id DESC
+                LIMIT 1
+                """,
+                (tid,),
+            ).fetchone()
+            if latest is None:
+                return 0
+            cns, cid = str(latest[0]), str(latest[1])
+            has_err = self._conn.execute(
+                """
+                SELECT 1 FROM lg_checkpoint_writes
+                WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?
+                  AND channel = '__error__'
+                LIMIT 1
+                """,
+                (tid, cns, cid),
+            ).fetchone()
+            if has_err is None:
+                return 0
+            cur = self._conn.execute(
+                """
+                DELETE FROM lg_checkpoint_writes
+                WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?
+                  AND channel IN ('__resume__', '__error__')
+                """,
+                (tid, cns, cid),
+            )
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
     def delete_thread(self, thread_id: str) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM lg_checkpoint_writes WHERE thread_id = ?", (str(thread_id),))

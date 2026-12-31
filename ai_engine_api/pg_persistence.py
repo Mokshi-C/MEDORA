@@ -487,3 +487,286 @@ class PostgresAIPersistence:
             {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in dict(r).items()}
             for r in rows
         ]
+
+    def list_db_hospitals(
+        self,
+        *,
+        city: Optional[str] = None,
+        operational_status: Optional[str] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """Read verified hospital, resource, and on-duty staff records from Supabase PostgreSQL.
+
+        Never invents or defaults missing bed capacities — missing resource rows are
+        explicitly marked ``status: 'UNKNOWN'`` with ``None`` counts.
+        """
+        if not self.is_configured or self._engine is None:
+            return []
+        clauses: List[str] = []
+        params: Dict[str, Any] = {"lim": max(1, min(limit, 200))}
+        if city:
+            clauses.append("LOWER(h.city) = LOWER(:city)")
+            params["city"] = city.strip()
+        if operational_status:
+            clauses.append("LOWER(h.operational_status) = LOWER(:op_status)")
+            params["op_status"] = operational_status.strip()
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+
+        with self._engine.connect() as conn:
+            hospitals = conn.execute(
+                text(
+                    f"""
+                    SELECT id, code, name, address, city, state, postal_code,
+                           latitude, longitude, phone, emergency_hotline, hospital_type,
+                           trauma_level, operational_status, is_accepting_emergencies,
+                           specialties, updated_at
+                    FROM public.hospitals h
+                    {where}
+                    ORDER BY h.code ASC
+                    LIMIT :lim
+                    """
+                ),
+                params,
+            ).mappings().fetchall()
+            if not hospitals:
+                return []
+
+            res_rows = conn.execute(
+                text(
+                    """
+                    SELECT hospital_id, resource_type, total_quantity, available_quantity,
+                           reserved_quantity, version, last_verified_at
+                    FROM public.hospital_resources
+                    """
+                )
+            ).mappings().fetchall()
+            staff_rows = conn.execute(
+                text(
+                    """
+                    SELECT hospital_id, staff_role, department_specialty,
+                           availability_status, COUNT(*) AS cnt
+                    FROM public.hospital_staff
+                    WHERE is_on_duty = true
+                    GROUP BY hospital_id, staff_role, department_specialty, availability_status
+                    """
+                )
+            ).mappings().fetchall()
+
+        res_by_hid: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        for r in res_rows:
+            hid = str(r["hospital_id"])
+            tot = int(r["total_quantity"])
+            avail = int(r["available_quantity"])
+            resv = int(r["reserved_quantity"])
+            occ = tot - avail - resv
+            res_by_hid.setdefault(hid, {})[str(r["resource_type"])] = {
+                "status": "VERIFIED_BALANCE" if (tot >= 0 and avail >= 0 and resv >= 0 and occ >= 0) else "INCONSISTENT",
+                "total": tot,
+                "occupied": max(0, occ),
+                "reserved": resv,
+                "available": avail,
+                "version": int(r["version"]),
+                "last_verified_at": r["last_verified_at"].isoformat() if r["last_verified_at"] else None,
+            }
+
+        staff_by_hid: Dict[str, Dict[str, int]] = {}
+        for s in staff_rows:
+            hid = str(s["hospital_id"])
+            bucket = staff_by_hid.setdefault(hid, {"on_duty_total": 0})
+            cnt = int(s["cnt"])
+            bucket["on_duty_total"] += cnt
+            dept = str(s["department_specialty"] or "other").lower()
+            bucket[dept] = bucket.get(dept, 0) + cnt
+
+        def _pick(rmap: Dict[str, Dict[str, Any]], key: str) -> Dict[str, Any]:
+            if key not in rmap:
+                return {"status": "UNKNOWN", "total": None, "occupied": None, "reserved": None, "available": None, "last_verified_at": None}
+            return rmap[key]
+
+        out: List[Dict[str, Any]] = []
+        for h in hospitals:
+            hid = str(h["id"])
+            rmap = res_by_hid.get(hid, {})
+            out.append(
+                {
+                    "id": hid,
+                    "hospital_code": h["code"],
+                    "hospital_name": h["name"],
+                    "city": h["city"],
+                    "state": h["state"],
+                    "address": h["address"],
+                    "hospital_type": h["hospital_type"],
+                    "trauma_level": h["trauma_level"],
+                    "latitude": float(h["latitude"]),
+                    "longitude": float(h["longitude"]),
+                    "operational_status": h["operational_status"],
+                    "is_accepting_emergencies": bool(h["is_accepting_emergencies"]),
+                    "specialties": h["specialties"] or [],
+                    "phone": h["phone"],
+                    "emergency_hotline": h["emergency_hotline"],
+                    "resources": {
+                        "general_bed": _pick(rmap, "general_bed"),
+                        "icu_bed": _pick(rmap, "icu_bed"),
+                        "emergency_bed": _pick(rmap, "emergency_bed"),
+                        "ventilator": _pick(rmap, "ventilator"),
+                        "oxygen_unit": _pick(rmap, "oxygen_unit"),
+                        "blood_unit": _pick(rmap, "blood_unit"),
+                        "cardiac_monitor": _pick(rmap, "cardiac_monitor"),
+                        "defibrillator": _pick(rmap, "defibrillator"),
+                        "ct_scanner": _pick(rmap, "ct_scanner"),
+                        "mri_scanner": _pick(rmap, "mri_scanner"),
+                        "operating_theater": _pick(rmap, "operating_theater"),
+                    },
+                    "on_duty_staff": staff_by_hid.get(hid, {"on_duty_total": 0}),
+                    "data_source": "supabase_postgresql_seeded_prototype",
+                    "is_live_real_world_data": False,
+                    "updated_at": h["updated_at"].isoformat() if h["updated_at"] else None,
+                }
+            )
+        return out
+
+    def list_db_emergencies(
+        self,
+        *,
+        status: Optional[str] = None,
+        severity: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        """Read persisted emergency rows directly from public.emergencies in Supabase PostgreSQL."""
+        if not self.is_configured or self._engine is None:
+            return []
+        clauses: List[str] = []
+        params: Dict[str, Any] = {"lim": max(1, min(limit, 200))}
+        if status:
+            clauses.append("LOWER(status) = LOWER(:st)")
+            params["st"] = status.strip()
+        if severity:
+            clauses.append("LOWER(severity) = LOWER(:sv)")
+            params["sv"] = severity.strip()
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    f"""
+                    SELECT id, case_number, emergency_type, severity, status,
+                           description, pickup_address, pickup_latitude, pickup_longitude,
+                           required_specialty, needs_icu, needs_ventilator, needs_oxygen,
+                           reported_at, resolved_at
+                    FROM public.emergencies
+                    {where}
+                    ORDER BY reported_at DESC
+                    LIMIT :lim
+                    """
+                ),
+                params,
+            ).mappings().fetchall()
+        return [
+            {
+                "id": str(r["id"]),
+                "case_number": r["case_number"],
+                "emergency_type": r["emergency_type"],
+                "severity": r["severity"],
+                "status": r["status"],
+                "description": r["description"],
+                "pickup_address": r["pickup_address"],
+                "pickup_latitude": float(r["pickup_latitude"]),
+                "pickup_longitude": float(r["pickup_longitude"]),
+                "required_specialty": r["required_specialty"],
+                "needs_icu": bool(r["needs_icu"]),
+                "needs_ventilator": bool(r["needs_ventilator"]),
+                "needs_oxygen": bool(r["needs_oxygen"]),
+                "reported_at": r["reported_at"].isoformat() if r["reported_at"] else None,
+                "resolved_at": r["resolved_at"].isoformat() if r["resolved_at"] else None,
+                "data_source": "supabase_postgresql_seeded_prototype",
+            }
+            for r in rows
+        ]
+
+    def get_db_data_provenance(self, csv_first_hospitals: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        """Return honest provenance comparing Supabase PostgreSQL vs CSV/ML dataset."""
+        if not self.is_configured or self._engine is None:
+            return {
+                "pg_connected": False,
+                "pg_error": self._init_error or "Not configured",
+                "synthetic_data_only": True,
+                "is_live_hospital_data": False,
+                "ml_models_trained_on_synthetic_data": True,
+                "ml_forecasts_experimental": True,
+            }
+        try:
+            with self._engine.connect() as conn:
+                counts = {
+                    t: int(conn.execute(text(f'SELECT COUNT(*) FROM public."{t}"')).scalar_one())
+                    for t in (
+                        "hospitals", "hospital_resources", "hospital_staff",
+                        "emergencies", "allocations", "ambulances",
+                        "patients", "users", "ai_executions",
+                        "ai_hospital_forecasts", "replanning_events",
+                    )
+                }
+                ver_row = conn.execute(
+                    text("SELECT MIN(last_verified_at), MAX(last_verified_at) FROM public.hospital_resources")
+                ).fetchone()
+                inconsistent = int(
+                    conn.execute(
+                        text(
+                            "SELECT COUNT(*) FROM public.hospital_resources "
+                            "WHERE available_quantity < 0 OR reserved_quantity < 0 "
+                            "OR available_quantity + reserved_quantity > total_quantity"
+                        )
+                    ).scalar_one()
+                )
+                pg_sample = conn.execute(
+                    text("SELECT code, name, city, latitude, longitude FROM public.hospitals ORDER BY code ASC LIMIT 5")
+                ).mappings().fetchall()
+        except Exception as exc:
+            return {
+                "pg_connected": False,
+                "pg_error": type(exc).__name__,
+                "synthetic_data_only": True,
+                "is_live_hospital_data": False,
+            }
+
+        mismatch_detected = False
+        sample_comparison: List[Dict[str, Any]] = []
+        if csv_first_hospitals:
+            csv_by_code = {str(h.get("hospital_id") or "").upper(): h for h in csv_first_hospitals}
+            for row in pg_sample:
+                code = str(row["code"]).upper()
+                ch = csv_by_code.get(code)
+                if ch:
+                    city_diff = str(ch.get("city") or "").lower() != str(row["city"] or "").lower()
+                    if city_diff:
+                        mismatch_detected = True
+                    sample_comparison.append(
+                        {
+                            "hospital_code": code,
+                            "pg_city": row["city"],
+                            "pg_name": row["name"],
+                            "csv_ml_city": ch.get("city"),
+                            "csv_ml_name": ch.get("hospital_name"),
+                            "cohort_mismatch": city_diff,
+                        }
+                    )
+
+        return {
+            "pg_connected": True,
+            "synthetic_data_only": True,
+            "is_live_hospital_data": False,
+            "pg_data_classification": "seeded_synthetic_prototype_in_supabase_postgresql",
+            "ml_models_trained_on_synthetic_data": True,
+            "ml_forecasts_experimental": True,
+            "forecast_used_as_capacity": False,
+            "pg_table_counts": counts,
+            "pg_resource_balance_inconsistent_rows": inconsistent,
+            "pg_resource_last_verified_min": ver_row[0].isoformat() if ver_row and ver_row[0] else None,
+            "pg_resource_last_verified_max": ver_row[1].isoformat() if ver_row and ver_row[1] else None,
+            "pg_vs_ml_hospital_id_mismatch_detected": mismatch_detected,
+            "cohort_sample_comparison": sample_comparison,
+            "recommendation": (
+                "Do NOT feed Supabase PostgreSQL hospital IDs into the current CSV-trained XGBoost pipelines; "
+                "retrain and validate models on matching hospital records before enabling live DB-driven ML forecasts."
+                if mismatch_detected
+                else "Hospital cohorts match."
+            ),
+        }

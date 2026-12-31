@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -44,6 +45,9 @@ class ModelService:
     ) -> None:
         self._lock = threading.Lock()
         self._history_lock = threading.Lock()
+        self._snapshot_cache_lock = threading.Lock()
+        self._snapshot_cache: Dict[Tuple[str, int, str], Tuple[float, HospitalIntelligenceReport, Dict[str, Any]]] = {}
+        self._snapshot_cache_ttl_sec = float(os.environ.get("MEDORA_FORECAST_CACHE_TTL_SECONDS", "60"))
         self._last_predictions: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self._history: Deque[Dict[str, Any]] = deque(maxlen=500)
         self.datasets_dir = Path(datasets_dir)
@@ -243,13 +247,34 @@ class ModelService:
                 break
         return filtered
 
+    def invalidate_cache(self) -> None:
+        """Immediately clear cached 50-hospital forecasts after any bed/status mutation."""
+        with self._snapshot_cache_lock:
+            self._snapshot_cache.clear()
+
     def generate_live_snapshot_with_meta(
         self,
         as_of_timestamp_utc: Optional[str | datetime] = None,
         max_resource_staleness_minutes: int = 0,
         hospital_overrides: Optional[Dict[str, Dict[str, Any]]] = None,
+        force_refresh: bool = False,
     ) -> Tuple[HospitalIntelligenceReport, Dict[str, Any]]:
-        """Execute real 3-model XGBoost inference across all 50 hospitals with delta tracking."""
+        """Execute real 3-model XGBoost inference across all 50 hospitals with smart TTL cache."""
+        as_of_key = (
+            as_of_timestamp_utc.isoformat()
+            if isinstance(as_of_timestamp_utc, datetime)
+            else str(as_of_timestamp_utc or "DEFAULT")
+        )
+        ov_sig = json.dumps(hospital_overrides or {}, sort_keys=True, separators=(",", ":"))
+        cache_key = (as_of_key, int(max_resource_staleness_minutes), ov_sig)
+        if not force_refresh and self._snapshot_cache_ttl_sec > 0:
+            now_mono = time.monotonic()
+            with self._snapshot_cache_lock:
+                cached = self._snapshot_cache.get(cache_key)
+                if cached is not None and (now_mono - cached[0]) <= self._snapshot_cache_ttl_sec:
+                    _, rep, meta = cached
+                    return rep, {**meta, "cache_hit": True}
+
         t0 = time.perf_counter()
         report = self.agent.generate_snapshot(
             as_of_timestamp_utc=as_of_timestamp_utc,
@@ -365,7 +390,13 @@ class ModelService:
             "model_version": "synthetic_xgboost_v1",
             "is_synthetic_data": True,
             "is_confirmed_availability": False,
+            "cache_hit": False,
         }
+        if self._snapshot_cache_ttl_sec > 0:
+            with self._snapshot_cache_lock:
+                if len(self._snapshot_cache) >= 16:
+                    self._snapshot_cache.clear()
+                self._snapshot_cache[cache_key] = (time.monotonic(), report, meta)
         return report, meta
 
     def generate_live_snapshot(

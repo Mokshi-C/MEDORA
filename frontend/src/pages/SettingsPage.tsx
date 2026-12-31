@@ -1,11 +1,27 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ShieldCheck, Sliders } from 'lucide-react';
 import { useData } from '../context/DataContext';
-import { API_BASE_URL, WS_URL } from '../lib/api';
+import { API_BASE_URL, WS_URL, getDataProvenance, type DataProvenanceResponse } from '../lib/api';
 import { GlassPanel } from '../components/GlassEffects';
 
 export const SettingsPage: React.FC = () => {
   const { motion, setMotion, backendHealth, viewMode, setViewMode, isAdminView } = useData();
+  const [provenance, setProvenance] = useState<DataProvenanceResponse | null>(null);
+
+  useEffect(() => {
+    if (!isAdminView || !backendHealth?.liveBackendConnected) return;
+    let active = true;
+    void getDataProvenance()
+      .then((d) => {
+        if (active) setProvenance(d);
+      })
+      .catch(() => {
+        if (active) setProvenance(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAdminView, backendHealth?.liveBackendConnected]);
 
   return (
     <div className="space-y-6 max-w-4xl">
@@ -107,6 +123,24 @@ export const SettingsPage: React.FC = () => {
           <p className="text-xs text-slate-500">
             Override endpoints via <code>frontend/.env.local</code>.
           </p>
+          {provenance && (
+            <div className="rounded-2xl bg-amber-500/8 border border-amber-400/30 p-4 space-y-2 text-xs text-slate-800">
+              <div className="font-bold text-amber-900">Data Provenance &amp; Model Cohort Check</div>
+              <div>
+                PostgreSQL Connected: <strong>{String(provenance.pg_connected)}</strong> · Live Real-World Data: <strong>{String(provenance.is_live_hospital_data)}</strong> · Synthetic Only: <strong>{String(provenance.synthetic_data_only)}</strong>
+              </div>
+              {provenance.pg_table_counts && (
+                <div className="font-mono text-[11px] text-slate-700">
+                  hospitals={provenance.pg_table_counts.hospitals} · resources={provenance.pg_table_counts.hospital_resources} · staff={provenance.pg_table_counts.hospital_staff} · emergencies={provenance.pg_table_counts.emergencies} · allocations={provenance.pg_table_counts.allocations} · inconsistent_rows={provenance.pg_resource_balance_inconsistent_rows ?? 0}
+                </div>
+              )}
+              {provenance.pg_vs_ml_hospital_id_mismatch_detected && (
+                <div className="text-amber-900 font-medium">
+                  Cohort Mismatch Detected: Supabase <code>public.hospitals</code> (Bengaluru/Mumbai/Delhi/Hyderabad/Chennai) differs from the synthetic CSV dataset used to train the 3 XGBoost models (Lucknow/Surat/Jaipur). Forecasts remain experimental advisory outputs.
+                </div>
+              )}
+            </div>
+          )}
         </GlassPanel>
       )}
     </div>

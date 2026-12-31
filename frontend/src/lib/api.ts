@@ -13,7 +13,7 @@ export const API_BASE_URL: string =
   (import.meta.env.VITE_API_BASE_URL as string | undefined) || 'http://127.0.0.1:8000/api/v1';
 
 export const WS_URL: string =
-  (import.meta.env.VITE_WS_URL as string | undefined) || 'ws://localhost:8000/ws/live';
+  (import.meta.env.VITE_WS_URL as string | undefined) || 'ws://127.0.0.1:8000/ws/live';
 
 export interface BackendHealthState {
   liveBackendConnected: boolean;
@@ -179,7 +179,7 @@ export async function checkBackendHealth(signal?: AbortSignal): Promise<BackendH
       ortoolsAvailable: Boolean(data.ortools_available),
       langgraphAvailable: Boolean(data.langgraph_available),
       lastCheckedUtc: checkedAt,
-      detail: 'Connected to MEDORA / MediFlow AI FastAPI integration bridge.',
+      detail: 'Connected to MEDORA AI FastAPI integration bridge.',
     };
   } catch {
     return {
@@ -288,14 +288,16 @@ export interface InferenceMetadata {
   prediction_deltas?: Record<string, HospitalInferenceDelta>;
   is_synthetic_data?: boolean;
   is_confirmed_availability?: boolean;
+  cache_hit?: boolean;
 }
 
 export async function postHospitalIntelligence(
   asOfUtc?: string,
   liveInference = true,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  forceRefresh = false
 ): Promise<APIEnvelope<{ report: HospitalIntelligenceReport; inference_metadata?: InferenceMetadata }>> {
-  const url = `${API_BASE_URL.replace(/\/$/, '')}/ai/hospital-intelligence?live_inference=${liveInference}`;
+  const url = `${API_BASE_URL.replace(/\/$/, '')}/ai/hospital-intelligence?live_inference=${liveInference}&force_refresh=${forceRefresh}`;
   const bodyPayload: Record<string, unknown> = { max_resource_staleness_minutes: 0 };
   if (asOfUtc) bodyPayload.as_of_timestamp_utc = asOfUtc;
   const res = await fetchWithTimeout(
@@ -510,6 +512,7 @@ export interface EmergencyRegistrationPayload {
   requires_ventilator: boolean;
   requires_oxygen: boolean;
   required_resources?: Record<string, unknown>;
+  patient_condition?: string | null;
   operational_notes?: string | null;
   request_timestamp_utc: string;
 }
@@ -529,6 +532,7 @@ export interface RegisteredEmergency {
   latitude: number;
   longitude: number;
   required_resources: Record<string, unknown>;
+  patient_condition?: string | null;
   operational_notes: string | null;
   request_timestamp_utc: string;
   status: string;
@@ -540,6 +544,21 @@ export interface RegisteredEmergency {
   latest_optimization_id: string | null;
   error_message: string | null;
   patient_request: PatientDispatchPayload;
+  has_assessment?: boolean;
+  assessment_status?: string;
+  recommended_hospital_id?: string | null;
+  recommended_hospital_name?: string | null;
+  distance_km?: number | null;
+  compatible_count?: number;
+  confirmed_available_general_beds?: number | null;
+  confirmed_available_icu_beds?: number | null;
+  confirmed_available_ventilators?: number | null;
+  recommended_hospital_status?: string | null;
+  approval_status?: string | null;
+  bed_reserved?: boolean;
+  allocation_id?: string | null;
+  needs_reassessment?: boolean;
+  recommendation_explanation?: string | null;
 }
 
 export async function postRegisterEmergency(
@@ -583,14 +602,28 @@ export async function getRegisteredEmergency(
   return (await res.json()) as RegisteredEmergency;
 }
 
+const inFlightGets = new Map<string, Promise<unknown>>();
+
+function dedupeGet<T>(key: string, fetcher: () => Promise<T>): Promise<T> {
+  const existing = inFlightGets.get(key);
+  if (existing) return existing as Promise<T>;
+  const promise = fetcher().finally(() => {
+    inFlightGets.delete(key);
+  });
+  inFlightGets.set(key, promise);
+  return promise;
+}
+
 export async function listRegisteredEmergencies(
   limit = 20,
   signal?: AbortSignal
 ): Promise<{ items: RegisteredEmergency[]; total: number; limit: number }> {
   const url = `${API_BASE_URL.replace(/\/$/, '')}/emergencies?limit=${limit}`;
-  const res = await fetchWithTimeout(url, { signal }, 8000);
-  if (!res.ok) throw new Error(`Failed to list emergencies (HTTP ${res.status}).`);
-  return (await res.json()) as { items: RegisteredEmergency[]; total: number; limit: number };
+  return dedupeGet(url, async () => {
+    const res = await fetchWithTimeout(url, { signal }, 8000);
+    if (!res.ok) throw new Error(`Failed to list emergencies (HTTP ${res.status}).`);
+    return (await res.json()) as { items: RegisteredEmergency[]; total: number; limit: number };
+  });
 }
 
 export async function patchEmergencyStatus(
@@ -641,11 +674,45 @@ export interface DashboardSummary {
   };
 }
 
+export interface DataProvenanceResponse {
+  pg_connected: boolean;
+  synthetic_data_only: boolean;
+  is_live_hospital_data: boolean;
+  pg_data_classification?: string;
+  ml_models_trained_on_synthetic_data?: boolean;
+  ml_forecasts_experimental?: boolean;
+  pg_vs_ml_hospital_id_mismatch_detected?: boolean;
+  pg_table_counts?: Record<string, number>;
+  pg_resource_balance_inconsistent_rows?: number;
+  pg_resource_last_verified_min?: string | null;
+  pg_resource_last_verified_max?: string | null;
+  cohort_sample_comparison?: Array<{
+    hospital_code: string;
+    pg_city: string;
+    pg_name: string;
+    csv_ml_city: string;
+    csv_ml_name: string;
+    cohort_mismatch: boolean;
+  }>;
+  recommendation?: string;
+}
+
+export async function getDataProvenance(signal?: AbortSignal): Promise<DataProvenanceResponse> {
+  const url = `${API_BASE_URL.replace(/\/$/, '')}/db/provenance`;
+  return dedupeGet(url, async () => {
+    const res = await fetchWithTimeout(url, { signal }, 12000);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as DataProvenanceResponse;
+  });
+}
+
 export async function getDashboardSummary(signal?: AbortSignal): Promise<DashboardSummary> {
   const url = `${API_BASE_URL.replace(/\/$/, '')}/dashboard/summary`;
-  const res = await fetchWithTimeout(url, { signal }, 8000);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return (await res.json()) as DashboardSummary;
+  return dedupeGet(url, async () => {
+    const res = await fetchWithTimeout(url, { signal }, 8000);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as DashboardSummary;
+  });
 }
 
 export async function patchHospitalStatus(
@@ -809,9 +876,10 @@ export async function getExecutionAgent(
 
 export async function getExecutionDetail(
   executionId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  includeRaw = true
 ): Promise<OrchestrateResponse> {
-  const url = `${API_BASE_URL.replace(/\/$/, '')}/ai/execution/${encodeURIComponent(executionId)}`;
+  const url = `${API_BASE_URL.replace(/\/$/, '')}/ai/execution/${encodeURIComponent(executionId)}?include_raw=${includeRaw}`;
   const res = await fetchWithTimeout(url, { signal }, 12000);
   if (!res.ok) throw new Error(`Failed to fetch execution details (HTTP ${res.status})`);
   return (await res.json()) as OrchestrateResponse;
@@ -959,6 +1027,21 @@ export async function postApprovalAction(
       body: JSON.stringify(body),
     },
     20000
+  );
+  return { status: res.status, data: (await res.json()) as Record<string, unknown> };
+}
+
+export async function postResumeRetry(
+  executionId: string
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  const url = `${API_BASE_URL.replace(/\/$/, '')}/ai/workflows/${encodeURIComponent(executionId)}/resume-retry`;
+  const res = await fetchWithTimeout(
+    url,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    },
+    25000
   );
   return { status: res.status, data: (await res.json()) as Record<string, unknown> };
 }

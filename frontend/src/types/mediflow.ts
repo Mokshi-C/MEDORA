@@ -195,11 +195,32 @@ export interface QueuedEmergency {
   latitude: number;
   longitude: number;
   submittedAtUtc: string;
-  status: 'QUEUED' | 'EVALUATING' | 'AWAITING_HUMAN_APPROVAL' | 'APPROVED' | 'REJECTED' | 'ESCALATED' | 'FAILED';
+  status:
+    | 'QUEUED'
+    | 'ASSESSMENT_PENDING'
+    | 'EVALUATING'
+    | 'AWAITING_HUMAN_APPROVAL'
+    | 'NO_MATCHING_HOSPITAL'
+    | 'APPROVED'
+    | 'REJECTED'
+    | 'ESCALATED'
+    | 'FAILED';
   recommendedHospitalId: string | null;
   recommendedHospitalName: string | null;
   distanceKm: number | null;
   compatibleCount: number;
+  hasAssessment?: boolean;
+  assessmentStatus?: string;
+  availableGeneralBeds?: number | null;
+  availableIcuBeds?: number | null;
+  availableVentilators?: number | null;
+  recommendedHospitalStatus?: string | null;
+  approvalStatus?: string | null;
+  bedReserved?: boolean;
+  allocationId?: string | null;
+  needsReassessment?: boolean;
+  recommendationExplanation?: string | null;
+  executionId?: string;
   workflowId?: string;
   source?: 'FASTAPI_LIVE' | 'LOCAL_SNAPSHOT';
   rejectionNote?: string;

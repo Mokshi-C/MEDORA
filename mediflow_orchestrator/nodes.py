@@ -510,6 +510,7 @@ def make_nodes(deps: Optional[OrchestratorDependencies] = None) -> Dict[str, Cal
                 )
                 return {
                     "escalation_report": esc.model_dump(mode="json"),
+                    "paused_at_utc": state.get("paused_at_utc") or started.isoformat(),
                     "warnings": list(esc.warnings),
                     "node_audit_log": [_audit("escalation", "PASS", started, t0, msg, d.clock_fn)],
                 }
@@ -518,6 +519,7 @@ def make_nodes(deps: Optional[OrchestratorDependencies] = None) -> Dict[str, Cal
                 return {
                     "pipeline_status": "COMPONENT_FAILURE_ESCALATED",
                     "error_stage": "escalation",
+                    "paused_at_utc": state.get("paused_at_utc") or started.isoformat(),
                     "errors": [_err("escalation", type(exc).__name__, str(exc))],
                     "warnings": [f"ESCALATION_FAILURE:{msg}"],
                     "node_audit_log": [_audit("escalation", "FAILED", started, t0, msg, d.clock_fn)],
@@ -531,6 +533,7 @@ def make_nodes(deps: Optional[OrchestratorDependencies] = None) -> Dict[str, Cal
         )
         return {
             "escalation_report": None,
+            "paused_at_utc": state.get("paused_at_utc") or started.isoformat(),
             "warnings": [f"UPSTREAM_ESCALATION:{p_status}"],
             "node_audit_log": [_audit("escalation", "PASS", started, t0, msg, d.clock_fn)],
         }
@@ -554,7 +557,23 @@ def make_nodes(deps: Optional[OrchestratorDependencies] = None) -> Dict[str, Cal
 
         as_of_dt = _parse_utc_iso(state.get("as_of_timestamp_utc"))
         max_pause_min = int(state.get("max_approval_pause_minutes", DEFAULT_MAX_APPROVAL_PAUSE_MINUTES))
-        paused_at = _parse_utc_iso(state.get("paused_at_utc")) or started
+        persisted_paused_at = _parse_utc_iso(state.get("paused_at_utc"))
+        if persisted_paused_at is None:
+            hap_raw = state.get("human_approval_payload")
+            if isinstance(hap_raw, Mapping) and hap_raw.get("paused_at_utc"):
+                try:
+                    persisted_paused_at = _parse_utc_iso(str(hap_raw.get("paused_at_utc")))
+                except Exception:
+                    persisted_paused_at = None
+        if persisted_paused_at is None:
+            for entry in reversed(state.get("node_audit_log") or []):
+                if isinstance(entry, Mapping) and entry.get("node_name") == "escalation" and entry.get("completed_at_utc"):
+                    try:
+                        persisted_paused_at = _parse_utc_iso(str(entry.get("completed_at_utc")))
+                        break
+                    except Exception:
+                        pass
+        paused_at = persisted_paused_at or started
 
         advisory_list = [
             Phase4AdvisoryRankingSummary.model_validate(x)
@@ -596,13 +615,13 @@ def make_nodes(deps: Optional[OrchestratorDependencies] = None) -> Dict[str, Cal
         resumed_at = d.clock_fn().astimezone(timezone.utc)
         decision = HumanApprovalDecision.model_validate(raw_response)
 
-        # LangGraph replays the interrupt node on resume; if paused_at_utc was not persisted
-        # prior to interrupt(), prevent the replay start clock (a few ms after request entry)
-        # from falsely rejecting a valid decision captured just before invoking resume.
+        # LangGraph replays the interrupt node on resume. For legacy checkpoints created
+        # before escalation persisted paused_at_utc, remote DB load latency (e.g. Supabase
+        # pg8000) can exceed 5s, so never let replay start time falsely precede decision time.
         if (
-            state.get("paused_at_utc") is None
+            persisted_paused_at is None
             and paused_at > decision.decided_at_utc
-            and (paused_at - decision.decided_at_utc).total_seconds() <= 5.0
+            and (paused_at - decision.decided_at_utc).total_seconds() <= 60.0
         ):
             paused_at = decision.decided_at_utc
 

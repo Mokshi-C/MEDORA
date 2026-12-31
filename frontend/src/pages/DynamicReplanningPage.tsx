@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, CopyCheck, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useData } from '../context/DataContext';
-import { friendlyError, friendlyStatus } from '../lib/labels';
+import { friendlyError, friendlyEventMessage, friendlyStatus } from '../lib/labels';
 import { postDynamicReplanning, type APIEnvelope } from '../lib/api';
 import { GlassPanel, MagneticButton } from '../components/GlassEffects';
 
@@ -319,7 +319,7 @@ export const DynamicReplanningPage: React.FC = () => {
             </div>
           ) : null}
           {resultObj.change_report?.human_readable_summary && (
-            <p className="text-sm text-[#3c2c4f]">{resultObj.change_report.human_readable_summary}</p>
+            <p className="text-sm text-[#3c2c4f]">{friendlyEventMessage(resultObj.change_report.human_readable_summary, isAdminView)}</p>
           )}
           {isAdminView && (
             <details className="rounded-2xl bg-white/60 border border-white/85 p-3.5 text-xs">

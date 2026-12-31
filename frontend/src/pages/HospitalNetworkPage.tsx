@@ -5,6 +5,7 @@ import { patchHospitalStatus, putHospitalResources } from '../lib/api';
 import { friendlyError, friendlyStatus } from '../lib/labels';
 import type { HospitalIntelligenceRecord, OperatingStatus } from '../types/mediflow';
 import { GlassPanel, StatusIndicator, TiltGlassCard } from '../components/GlassEffects';
+import { ModalPortal } from '../components/DrawerPortal';
 
 type SpecialistFilter = 'ALL' | 'cardiology' | 'neurology' | 'trauma_care' | 'orthopaedics';
 
@@ -205,7 +206,7 @@ export const HospitalNetworkPage: React.FC = () => {
 
       {loading && !report && (
         <GlassPanel variant="subtle" reflect={false} className="rounded-3xl p-6 text-center text-sm font-medium text-[#5b3cc4]">
-          Loading real hospital capacity data…
+          Loading hospital information…
         </GlassPanel>
       )}
 
@@ -224,7 +225,7 @@ export const HospitalNetworkPage: React.FC = () => {
 
       {!loading && !error && report && report.hospitals.length === 0 && (
         <GlassPanel variant="subtle" reflect={false} className="rounded-3xl p-6 text-center text-sm text-[#564666]">
-          No hospital records were returned by the server.
+          No hospital information is available right now.
         </GlassPanel>
       )}
 
@@ -398,9 +399,9 @@ export const HospitalNetworkPage: React.FC = () => {
                     />
                   </div>
                   <div className="mt-1.5 flex justify-between text-[10px] text-[#6d5b80]">
-                    <span>Gen Occ: <strong>{o.current_occupied_general_beds}</strong></span>
-                    <span>ICU Occ: <strong>{o.current_occupied_icu_beds}</strong></span>
-                    <span>ER Ward: <strong>{o.current_emergency_ward_occupancy}</strong></span>
+                    <span>General: <strong>{o.current_occupied_general_beds}</strong></span>
+                    <span>ICU: <strong>{o.current_occupied_icu_beds}</strong></span>
+                    <span>Emergency: <strong>{o.current_emergency_ward_occupancy}</strong></span>
                   </div>
                 </div>
 
@@ -408,15 +409,15 @@ export const HospitalNetworkPage: React.FC = () => {
                 <div className="grid grid-cols-3 gap-2 my-2 text-center">
                   <div className="rounded-xl bg-white/70 border border-white/85 py-2">
                     <div className="text-lg font-extrabold text-[#241931]">{o.available_icu_beds}</div>
-                    <div className="text-[10px] text-[#7a688d] uppercase">ICU Avail</div>
+                    <div className="text-[10px] text-[#7a688d] uppercase">Open ICU</div>
                   </div>
                   <div className="rounded-xl bg-white/70 border border-white/85 py-2">
                     <div className="text-lg font-extrabold text-[#241931]">{o.available_general_beds}</div>
-                    <div className="text-[10px] text-[#7a688d] uppercase">Gen Avail</div>
+                    <div className="text-[10px] text-[#7a688d] uppercase">Open General</div>
                   </div>
                   <div className="rounded-xl bg-white/70 border border-white/85 py-2">
                     <div className="text-lg font-extrabold text-[#241931]">{o.available_ventilators}</div>
-                    <div className="text-[10px] text-[#7a688d] uppercase">Vents</div>
+                    <div className="text-[10px] text-[#7a688d] uppercase">Ventilators</div>
                   </div>
                 </div>
 
@@ -439,50 +440,56 @@ export const HospitalNetworkPage: React.FC = () => {
           o.current_emergency_ward_occupancy;
 
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-purple-950/25 backdrop-blur-sm">
-            <GlassPanel variant="strong" reflect={false} className="w-full max-w-3xl rounded-3xl p-6 sm:p-8 max-h-[90vh] overflow-y-auto">
-              <div className="flex items-start justify-between gap-4 mb-5">
-                <div>
+          <ModalPortal
+            open={true}
+            onClose={() => setSelected(null)}
+            ariaLabel={selected.profile.hospital_name}
+            maxWidthClass="max-w-3xl"
+            header={
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0">
                   <div className="text-xs font-bold text-pink-600">{selected.profile.hospital_id}</div>
-                  <h2 className="text-2xl font-bold text-[#241931]">{selected.profile.hospital_name}</h2>
-                  <p className="text-sm text-[#6d5b80]">
+                  <h2 className="text-xl sm:text-2xl font-bold text-[#241931] break-words">{selected.profile.hospital_name}</h2>
+                  <p className="text-xs sm:text-sm text-[#6d5b80] mt-0.5 break-words">
                     {selected.profile.address} · {selected.profile.hospital_contact}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setSelected(null)}
-                  className="p-2 rounded-xl bg-white/75 hover:bg-white cursor-pointer"
-                  aria-label="Close"
+                  className="p-2 rounded-xl bg-white/80 hover:bg-white border border-white/90 text-[#241931] cursor-pointer shrink-0 transition"
+                  aria-label="Close hospital details"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
+            }
+          >
 
               <div className="mb-4 flex flex-wrap items-center gap-2">
                 <StatusIndicator status={selected.dispatch_assessment.operating_status} size="md" />
                 <span className="text-xs px-3 py-1 rounded-full bg-white/75 border border-white/90 font-medium text-[#4a3a5c]">
-                  Coords: {selected.profile.latitude.toFixed(4)}, {selected.profile.longitude.toFixed(4)}
+                  {selected.profile.city}, {selected.profile.state}
                 </span>
               </div>
 
               <div className="grid sm:grid-cols-3 gap-4">
                 <div className="rounded-2xl bg-gradient-to-br from-pink-500/10 to-purple-500/10 border border-pink-400/25 p-4">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-pink-700 mb-3">
-                    Current Patients (Occupied)
+                    Current Patients
                   </h3>
                   <ul className="space-y-1.5 text-sm text-[#241931]">
                     <li>Total Patients: <strong>{occTotal}</strong></li>
                     <li>General Ward: <strong>{o.current_occupied_general_beds}</strong></li>
                     <li>ICU Patients: <strong>{o.current_occupied_icu_beds}</strong></li>
                     <li>Emergency Ward: <strong>{o.current_emergency_ward_occupancy}</strong></li>
-                    <li>Total Bed Cap: <strong>{selected.profile.total_bed_capacity}</strong></li>
+                    <li>Total Beds: <strong>{selected.profile.total_bed_capacity}</strong></li>
                   </ul>
                 </div>
 
                 <div className="rounded-2xl bg-emerald-500/8 border border-emerald-500/20 p-4">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-800 mb-3">
-                    Available Beds (Observed)
+                    Current Available Beds
                   </h3>
                   <ul className="space-y-1.5 text-sm text-[#241931]">
                     <li>General beds: <strong>{o.available_general_beds}</strong></li>
@@ -602,8 +609,7 @@ export const HospitalNetworkPage: React.FC = () => {
                 </>
               </div>
               )}
-            </GlassPanel>
-          </div>
+          </ModalPortal>
         );
       })()}
     </div>

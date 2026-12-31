@@ -93,7 +93,7 @@ export const ReportsPage: React.FC = () => {
         {isAdminView ? (
           <>All downloadable reports carry <code>is_synthetic_data: true</code> and <code>requires_human_approval: true</code> provenance flags.</>
         ) : (
-          <>Demo hospital data only. All hospital assignments require staff approval. Switch to Admin View in Settings to access technical reports.</>
+          <>Prototype hospital data only. All hospital assignments require staff approval. Switch to Admin View in Settings to access technical reports.</>
         )}
       </GlassPanel>
     </div>

@@ -156,7 +156,7 @@ const AuthTopBar: React.FC = () => (
     <Link to="/" className="inline-flex items-center gap-2.5">
       <MedoraHeartLogo className="w-9 h-8 sm:w-10 sm:h-9 drop-shadow-[0_6px_14px_rgba(139,92,246,0.32)]" />
       <span className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#6f44cc]">
-        MEDORA
+        MEDORA AI
       </span>
     </Link>
     <div className="hidden sm:inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-[#5e467c]">
@@ -317,10 +317,10 @@ export const LoginPage: React.FC = () => {
         >
           {/* LEFT SECTION (52%): Exact MEDORA 3D Hospital, Ambulance, Shield & Tagline Artwork */}
           <div className="relative min-h-[360px] sm:min-h-[460px] lg:min-h-[600px] overflow-hidden bg-[#f4eaff]">
-            <h2 className="sr-only">Welcome to MEDORA — Smarter Emergency Care Starts Here.</h2>
+            <h2 className="sr-only">Welcome to MEDORA AI — Smarter Emergency Care Starts Here.</h2>
             <motion.img
               src="/medora-hospital-login.png"
-              alt="Welcome to MEDORA — modern 3D hospital with ambulance and emergency lights"
+              alt="Welcome to MEDORA AI — modern 3D hospital with ambulance and emergency lights"
               initial={{ scale: 1.03, opacity: 0.92 }}
               animate={{ scale: 1, opacity: 1 }}
               transition={{ duration: 0.9, ease: [0.22, 1, 0.36, 1] }}
@@ -584,7 +584,7 @@ export const RegisterPage: React.FC = () => {
               '0 32px 84px -22px rgba(108, 62, 158, 0.24), inset 0 1.5px 0 rgba(255,255,255,0.98)',
           }}
         >
-          <h1 className="text-3xl font-extrabold text-[#24163b] tracking-tight">Join MEDORA</h1>
+          <h1 className="text-3xl font-extrabold text-[#24163b] tracking-tight">Join MEDORA AI</h1>
           <p className="text-sm text-[#5c4b73] mt-1 mb-6">
             Only human clinicians and supervisors may approve dispatch recommendations.
           </p>

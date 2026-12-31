@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Clock, Loader2, Sparkles, X, XCircle } from 'lucide-react';
+import { DrawerPortal } from './DrawerPortal';
 import {
   predictTargetModel,
   type AgentDetailRecord,
   type TargetPredictionResult,
 } from '../lib/api';
 import { useData } from '../context/DataContext';
-import { AGENT_DISPLAY_NAMES, friendlyError, friendlyStatus } from '../lib/labels';
+import { AGENT_DISPLAY_NAMES, friendlyError, friendlyEventMessage, friendlyRecommendationReason, friendlyStatus } from '../lib/labels';
 
 type ModelTargetKey = 'general-beds' | 'icu-beds' | 'emergency-demand';
 
@@ -98,22 +99,16 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
   const notExecuted = !record || record.status === 'not_executed' || record.status === 'idle';
 
   return (
-    <div
-      className="fixed inset-0 z-[70] flex justify-end bg-purple-950/25 backdrop-blur-[2px]"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label={record?.agent_name ?? fallbackTitle}
-    >
-      <div
-        className="w-full max-w-2xl h-full overflow-y-auto glass-panel glass-panel-strong border-l border-white/90 p-6 space-y-5 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-purple-900/10 pb-4">
+    <DrawerPortal
+      open={open}
+      onClose={onClose}
+      ariaLabel={record?.agent_name ?? fallbackTitle}
+      maxWidthClass="max-w-2xl"
+      header={
+        <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-xl font-bold text-[#241931] truncate">
+              <h2 className="text-xl font-bold text-[#241931] break-words">
                 {record?.agent_id
                   ? isAdminView
                     ? (AGENT_DISPLAY_NAMES[record.agent_id]?.admin ?? record.agent_name)
@@ -128,19 +123,25 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
                 {statusLabel(record?.status)}
               </span>
             </div>
-            {record?.description && (
-              <p className="text-xs text-[#564666] mt-1 leading-relaxed">{record.description}</p>
+            {(isAdminView ? record?.description : (record?.agent_id ? AGENT_DISPLAY_NAMES[record.agent_id]?.desc : null) ?? record?.description) && (
+              <p className="text-xs text-[#564666] mt-1 leading-relaxed">
+                {isAdminView
+                  ? record?.description
+                  : (record?.agent_id ? AGENT_DISPLAY_NAMES[record.agent_id]?.desc : null) ?? record?.description}
+              </p>
             )}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close agent details"
-            className="p-2 rounded-xl bg-white/75 hover:bg-white text-[#241931] cursor-pointer shrink-0"
+            className="p-2 rounded-xl bg-white/80 hover:bg-white border border-white/90 text-[#241931] cursor-pointer shrink-0 transition"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
+      }
+    >
 
         {/* Loading State */}
         {loading && (
@@ -172,7 +173,7 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
         {!loading && !error && record && !notExecuted && (
           <>
             {/* Timing & Identity Strip */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+            <div className={`grid grid-cols-2 ${isAdminView ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-2.5 text-xs`}>
               <div className="rounded-2xl bg-white/70 border border-white/90 p-3">
                 <div className="text-[10px] font-bold uppercase text-[#7a688d]">{isAdminView ? 'Execution ID' : 'Reference Number'}</div>
                 <div className="font-mono font-semibold text-[#241931] truncate mt-0.5" title={record.execution_id}>
@@ -193,14 +194,16 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
                   {record.completed_at ? `${record.completed_at.slice(11, 19)} UTC` : '—'}
                 </div>
               </div>
-              <div className="rounded-2xl bg-white/70 border border-white/90 p-3">
-                <div className="text-[10px] font-bold uppercase text-[#7a688d]">Duration</div>
-                <div className="font-bold text-[#241931] mt-0.5">
-                  {record.duration_ms !== null && record.duration_ms !== undefined
-                    ? `${record.duration_ms} ms`
-                    : '—'}
+              {isAdminView && (
+                <div className="rounded-2xl bg-white/70 border border-white/90 p-3">
+                  <div className="text-[10px] font-bold uppercase text-[#7a688d]">Duration</div>
+                  <div className="font-bold text-[#241931] mt-0.5">
+                    {record.duration_ms !== null && record.duration_ms !== undefined
+                      ? `${record.duration_ms} ms`
+                      : '—'}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             {/* Error Banner if Agent Failed */}
@@ -217,11 +220,11 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
             {/* Tailored Structured Highlights Per Agent */}
             {record.agent_id === 'emergency_intelligence' && Boolean(record.output) && (
               <div className="rounded-2xl bg-white/72 border border-white/90 p-4 text-xs space-y-1.5">
-                <div className="font-bold uppercase tracking-wider text-[#6d5b80] mb-1">Structured Emergency Assessment</div>
+                <div className="font-bold uppercase tracking-wider text-[#6d5b80] mb-1">Emergency Assessment Summary</div>
                 <div>Patient ID: <strong>{String(out.patient_id ?? '—')}</strong> · Emergency ID: <strong>{String(out.emergency_id ?? '—')}</strong></div>
-                <div>Category: <strong className="capitalize">{String(out.emergency_category ?? '—')}</strong> · Severity: <strong className="capitalize">{String(out.clinician_confirmed_severity ?? '—')}</strong></div>
-                <div>Specialty: <strong className="capitalize">{String(out.required_specialty ?? '—')}</strong> · Bed: <strong className="uppercase">{String(out.required_bed_type ?? '—')}</strong></div>
-                <div>ICU Required: <strong>{String(Boolean(out.requires_icu))}</strong> · Ventilator Required: <strong>{String(Boolean(out.requires_ventilator))}</strong></div>
+                <div>Category: <strong className="capitalize">{String(out.emergency_category ?? '—').replace(/_/g, ' ')}</strong> · Urgency: <strong className="capitalize">{String(out.clinician_confirmed_severity ?? '—')}</strong></div>
+                <div>Specialty: <strong className="capitalize">{String(out.required_specialty ?? '—').replace(/_/g, ' ')}</strong> · Bed: <strong className="uppercase">{String(out.required_bed_type ?? '—')}</strong></div>
+                <div>ICU Required: <strong>{out.requires_icu ? 'Yes' : 'No'}</strong> · Ventilator Required: <strong>{out.requires_ventilator ? 'Yes' : 'No'}</strong></div>
               </div>
             )}
 
@@ -300,7 +303,7 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
 
                   {modelLoading && (
                     <div className="rounded-xl bg-white/75 p-3 flex items-center gap-2 text-[#5b3cc4]">
-                      <Loader2 className="w-4 h-4 animate-spin" /> Running live prediction for {modelHospitalId.toUpperCase()}…
+                      <Loader2 className="w-4 h-4 animate-spin" /> {isAdminView ? `Running live prediction for ${modelHospitalId.toUpperCase()}…` : `Updating forecast for ${modelHospitalId.toUpperCase()}…`}
                     </div>
                   )}
 
@@ -373,7 +376,7 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
                           )}
                         </div>
 
-                        {row.inputs_summary && Object.keys(row.inputs_summary).length > 0 && (
+                        {isAdminView && row.inputs_summary && Object.keys(row.inputs_summary).length > 0 && (
                           <div className="text-[10px] text-[#564666] flex flex-wrap gap-x-3 gap-y-1">
                             {Object.entries(row.inputs_summary).map(([k, v]) => (
                               <span key={k}>
@@ -385,8 +388,14 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
                         )}
 
                         <div className="text-[10px] text-[#7a688d] flex flex-wrap justify-between gap-2 pt-1 border-t border-purple-900/8">
-                          <span>As of: <code>{modelResult.as_of_timestamp_utc}</code></span>
-                          <span>Predicted: <code>{modelResult.predicted_at_utc}</code></span>
+                          {isAdminView ? (
+                            <>
+                              <span>As of: <code>{modelResult.as_of_timestamp_utc}</code></span>
+                              <span>Predicted: <code>{modelResult.predicted_at_utc}</code></span>
+                            </>
+                          ) : (
+                            <span>Forecast updated: {modelResult.predicted_at_utc.slice(11, 16)} UTC (Estimate only)</span>
+                          )}
                         </div>
                       </div>
                     );
@@ -408,7 +417,11 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
                 </div>
                 <div>Not Suitable: <strong>{Array.isArray(out.rejected_hospitals) ? out.rejected_hospitals.length : 0}</strong> · Alternatives: <strong>{Array.isArray(out.alternative_hospitals) ? out.alternative_hospitals.length : 0}</strong></div>
                 {Boolean(out.recommendation_explanation) && (
-                  <p className="text-[#564666] pt-1">{String(out.recommendation_explanation)}</p>
+                  <p className="text-[#564666] pt-1">
+                    {friendlyRecommendationReason(String(out.recommendation_explanation), isAdminView, {
+                      distanceKm: (out.recommended_hospital as Record<string, unknown> | null)?.distance_km as number | string | null,
+                    })}
+                  </p>
                 )}
               </div>
             )}
@@ -431,13 +444,13 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
               const statusStr = String(out.status ?? record.status ?? 'IDLE');
               const friendlyRp =
                 statusStr === 'REPLANNING_TRIGGERED_ALTERNATIVE_READY'
-                  ? 'Backup Ready (Alert Detected)'
+                  ? 'Alternative Hospital Found'
                   : statusStr === 'NO_REPLANNING_REQUIRED'
-                    ? 'No Replanning Needed'
+                    ? 'No Hospital Change Needed'
                     : statusStr === 'REPLANNING_CONTINGENCY_READY'
-                      ? 'Backup Verified'
+                      ? 'Backup Hospital Verified'
                       : statusStr === 'NO_ALTERNATIVE_AVAILABLE'
-                        ? 'No Backup Available'
+                        ? 'No Alternative Hospital Found'
                         : statusStr === 'NO_PRIMARY_TO_REPLACE'
                           ? 'No Primary Hospital Found'
                           : friendlyStatus(statusStr);
@@ -459,7 +472,7 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
                     </span>
                   </div>
 
-                  {Boolean(out.reason) && <p className="text-[#241931]">{String(out.reason)}</p>}
+                  {Boolean(out.reason) && <p className="text-[#241931]">{friendlyEventMessage(String(out.reason), isAdminView)}</p>}
 
                   {(primary || backup) && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -476,7 +489,7 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
                             Open: <strong>{String(primary.open_general_beds ?? '—')} Gen</strong> · <strong>{String(primary.open_icu_beds ?? '—')} ICU</strong> · <strong>{String(primary.open_ventilators ?? '—')} Vent</strong>
                           </div>
                           <div className="text-[11px] text-[#5b3cc4]">
-                            3h Forecast: <strong>{String(primary.pred_gen_occ_3h ?? '—')} Gen</strong> · <strong>{String(primary.pred_icu_occ_3h ?? '—')} ICU</strong> · <strong>~{String(primary.pred_er_3h ?? '—')} ER</strong> ({friendlyStatus(String(primary.advisory_surge_risk ?? ''))})
+                            Expected (+3h): <strong>{String(primary.pred_gen_occ_3h ?? '—')} Gen</strong> · <strong>{String(primary.pred_icu_occ_3h ?? '—')} ICU</strong> · <strong>~{String(primary.pred_er_3h ?? '—')} ER</strong> ({friendlyStatus(String(primary.advisory_surge_risk ?? ''))})
                           </div>
                         </div>
                       )}
@@ -496,7 +509,7 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
                             Open: <strong>{String(backup.open_general_beds ?? '—')} Gen</strong> · <strong>{String(backup.open_icu_beds ?? '—')} ICU</strong> · <strong>{String(backup.open_ventilators ?? '—')} Vent</strong>
                           </div>
                           <div className="text-[11px] text-emerald-800">
-                            3h Forecast: <strong>{String(backup.pred_gen_occ_3h ?? '—')} Gen</strong> · <strong>{String(backup.pred_icu_occ_3h ?? '—')} ICU</strong> · <strong>~{String(backup.pred_er_3h ?? '—')} ER</strong> ({friendlyStatus(String(backup.advisory_surge_risk ?? ''))})
+                            Expected (+3h): <strong>{String(backup.pred_gen_occ_3h ?? '—')} Gen</strong> · <strong>{String(backup.pred_icu_occ_3h ?? '—')} ICU</strong> · <strong>~{String(backup.pred_er_3h ?? '—')} ER</strong> ({friendlyStatus(String(backup.advisory_surge_risk ?? ''))})
                           </div>
                         </div>
                       )}
@@ -505,8 +518,8 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
 
                   <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[#564666]">
                     <span>Alerts Detected: <strong>{String(out.trigger_count ?? 0)}</strong></span>
-                    <span>Live Changes: <strong>{out.live_changes_detected ? 'Yes' : 'None'}</strong></span>
-                    <span>Surge Risk Alert: <strong>{out.surge_contingency_triggered ? 'Yes' : 'No'}</strong></span>
+                    <span>Changes Detected: <strong>{out.live_changes_detected ? 'Yes' : 'None'}</strong></span>
+                    <span>High Demand Alert: <strong>{out.surge_contingency_triggered ? 'Yes' : 'No'}</strong></span>
                     {isAdminView && <span>Solver: <strong>{String(out.solver_status ?? proc.solver_status ?? '—')}</strong></span>}
                     {isAdminView && <span>Version: <strong>v{String(out.replan_version ?? proc.replan_version ?? '—')}</strong></span>}
                   </div>
@@ -597,7 +610,6 @@ export const AgentDetailDrawer: React.FC<AgentDetailDrawerProps> = ({
             )}
           </>
         )}
-      </div>
-    </div>
+    </DrawerPortal>
   );
 };

@@ -438,6 +438,59 @@ class Pg8000CheckpointSaver(BaseCheckpointSaver[str]):
                     },
                 )
 
+    def clear_failed_resume_writes(self, thread_id: str) -> int:
+        """Remove poisoned ``__resume__`` / ``__error__`` writes from a failed resume attempt.
+
+        Never modifies or deletes checkpoints themselves; only clears pending resume/error
+        writes on the latest checkpoint when an ``__error__`` write is present so a clean
+        retry can supply a fresh ``Command(resume=...)`` payload.
+        """
+        tid = str(thread_id)
+        with self._engine.begin() as conn:
+            latest = conn.execute(
+                text(
+                    f"""
+                    SELECT checkpoint_ns, checkpoint_id
+                    FROM {CHECKPOINTS_TABLE}
+                    WHERE thread_id = :tid
+                    ORDER BY checkpoint_id DESC
+                    LIMIT 1
+                    """
+                ),
+                {"tid": tid},
+            ).fetchone()
+            if latest is None:
+                return 0
+            cns, cid = str(latest[0]), str(latest[1])
+            has_err = conn.execute(
+                text(
+                    f"""
+                    SELECT 1 FROM {CHECKPOINT_WRITES_TABLE}
+                    WHERE thread_id = :tid
+                      AND checkpoint_ns = :cns
+                      AND checkpoint_id = :cid
+                      AND channel = '__error__'
+                    LIMIT 1
+                    """
+                ),
+                {"tid": tid, "cns": cns, "cid": cid},
+            ).fetchone()
+            if has_err is None:
+                return 0
+            res = conn.execute(
+                text(
+                    f"""
+                    DELETE FROM {CHECKPOINT_WRITES_TABLE}
+                    WHERE thread_id = :tid
+                      AND checkpoint_ns = :cns
+                      AND checkpoint_id = :cid
+                      AND channel IN ('__resume__', '__error__')
+                    """
+                ),
+                {"tid": tid, "cns": cns, "cid": cid},
+            )
+            return int(res.rowcount or 0)
+
     def delete_thread(self, thread_id: str) -> None:
         tid = str(thread_id)
         with self._engine.begin() as conn:

@@ -84,8 +84,8 @@ export const UserManagementPage: React.FC = () => {
     try {
       const res = await patchAdminUserRole(user.id, nextRole, hospitalCode);
       setNotice(
-        `Updated ${user.full_name}: role=${res.user.db_role}` +
-          (res.user.hospital_code ? ` · hospital=${res.user.hospital_code}` : '.')
+        `Updated ${user.full_name} to ${res.user.db_role.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())}` +
+          (res.user.hospital_code ? ` · Hospital: ${res.user.hospital_code}` : '.')
       );
       await loadUsers();
     } catch (err) {
@@ -212,7 +212,7 @@ export const UserManagementPage: React.FC = () => {
             No users match the selected filters.
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto medora-scroll pb-1">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-purple-900/10 text-[10px] font-bold uppercase tracking-wider text-[#6d5b80]">
@@ -332,7 +332,7 @@ export const UserManagementPage: React.FC = () => {
               </tbody>
             </table>
             <div className="mt-3 text-[11px] text-[#6d5b80]">
-              Showing {data.items.length} of {data.total} users from the database.
+              Showing {data.items.length} of {data.total} registered users.
             </div>
           </div>
         )}

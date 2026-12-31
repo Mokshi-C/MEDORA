@@ -8,28 +8,33 @@
 
 export const STATUS_LABELS: Record<string, string> = {
   // Core statuses
-  COMPLETED: 'Completed',
-  completed: 'Completed',
-  RUNNING: 'In Progress',
-  running: 'In Progress',
-  FAILED: 'Failed',
-  failed: 'Failed',
+  COMPLETED: 'Completed Successfully',
+  completed: 'Completed Successfully',
+  RUNNING: 'Processing',
+  running: 'Processing',
+  FAILED: 'Unable to Complete',
+  failed: 'Unable to Complete',
   IDLE: 'Not Started',
   idle: 'Not Started',
-  not_executed: 'Not Started',
-  SKIPPED: 'Skipped',
-  skipped: 'Skipped',
+  not_executed: 'Not Executed',
+  SKIPPED: 'Not Executed',
+  skipped: 'Not Executed',
   QUEUED: 'Waiting',
+  ASSESSMENT_PENDING: 'Assessment Pending',
+  NO_MATCHING_HOSPITAL: 'No Matching Hospital',
+  no_suitable_hospital: 'No Matching Hospital',
   EVALUATING: 'Checking Hospitals',
   // Approval & request statuses
   AWAITING_HUMAN_APPROVAL: 'Waiting for Approval',
   awaiting_human_approval: 'Waiting for Approval',
-  INTERRUPTED: 'Paused for Review',
-  interrupted: 'Paused for Review',
+  INTERRUPTED: 'Paused for Approval',
+  interrupted: 'Paused for Approval',
   APPROVED: 'Approved',
   approved: 'Approved',
+  approved_for_manual_dispatch: 'Approved',
   REJECTED: 'Rejected',
   rejected: 'Rejected',
+  rejected_by_human_reviewer: 'Rejected',
   PARTIALLY_APPROVED: 'Partially Approved',
   partially_approved: 'Partially Approved',
   ESCALATED: 'Needs Review',
@@ -40,7 +45,7 @@ export const STATUS_LABELS: Record<string, string> = {
   PENDING: 'Waiting for Approval',
   pending: 'Waiting for Approval',
   registered: 'Registered',
-  coordinating: 'Coordinating',
+  coordinating: 'Processing',
   // Resource / hospital / model statuses
   INSUFFICIENT_CAPACITY: 'Not Enough Beds',
   MODEL_UNAVAILABLE: 'Forecast Not Available',
@@ -59,15 +64,15 @@ export const STATUS_LABELS: Record<string, string> = {
   COMPONENT_FAILURE_ESCALATED: 'Needs Review',
   DUPLICATE_REQUEST_REJECTED: 'Already Submitted',
   INVALID_COORDINATES_ESCALATED: 'Invalid Location',
-  DATA_STALE_ESCALATED: 'Hospital Data Out of Date',
-  NO_REOPTIMIZATION_NEEDED: 'No Change Needed',
-  NO_REPLANNING_REQUIRED: 'No Replanning Required',
-  REPLANNING_TRIGGERED_ALTERNATIVE_READY: 'Replanning Triggered · Backup Ready',
-  REPLANNING_CONTINGENCY_READY: 'Backup Verified',
-  NO_ALTERNATIVE_AVAILABLE: 'No Alternative Available',
+  DATA_STALE_ESCALATED: 'Hospital Information Out of Date',
+  NO_REOPTIMIZATION_NEEDED: 'No Hospital Change Needed',
+  NO_REPLANNING_REQUIRED: 'No Hospital Change Needed',
+  REPLANNING_TRIGGERED_ALTERNATIVE_READY: 'Alternative Hospital Found',
+  REPLANNING_CONTINGENCY_READY: 'Backup Hospital Verified',
+  NO_ALTERNATIVE_AVAILABLE: 'No Alternative Hospital Found',
   NO_PRIMARY_TO_REPLACE: 'No Primary Hospital Found',
   DUPLICATE_EVENT_IGNORED: 'Already Checked',
-  SKIPPED_NO_CHANGE_EVENT: 'Not Executed (Legacy Run)',
+  SKIPPED_NO_CHANGE_EVENT: 'Not Executed',
   // Hospital operating statuses
   Operational: 'Open',
   'Temporarily Limited': 'Limited Capacity',
@@ -179,14 +184,20 @@ export function friendlyEventMessage(msg: string, isAdmin: boolean): string {
     .replace(/Emergency Intelligence Agent/gi, 'Emergency Assessment')
     .replace(/Hospital Intelligence Agent/gi, 'Hospital Information')
     .replace(/Intelligent Dispatch Agent/gi, 'Hospital Recommendation')
-    .replace(/Resource Optimization Engine/gi, 'Hospital Allocation')
+    .replace(/Resource Optimization Engine/gi, 'Best Hospital Selection')
     .replace(/Dynamic Replanning Agent/gi, 'Find Another Hospital')
-    .replace(/Multi-Agent Orchestrat(or|ion)/gi, 'Emergency Coordination')
+    .replace(/Multi-Agent Orchestrat(or|ion)/gi, 'Coordination Process')
     .replace(/LangGraph workflow/gi, 'Emergency request')
-    .replace(/LangGraph/gi, 'Emergency Coordination')
-    .replace(/XGBoost model|XGBoost/gi, 'Forecast')
+    .replace(/LangGraph/gi, 'Coordination Process')
+    .replace(/XGBoost model|XGBoost/gi, 'Expected Demand')
+    .replace(/ML Pipeline/gi, 'Forecasting')
+    .replace(/API execution/gi, 'Hospital Check')
+    .replace(/Feature Hash/gi, 'Data Check')
+    .replace(/Total Score/gi, 'Recommendation Match')
+    .replace(/Execution Trace/gi, 'Processing Details')
+    .replace(/Backend Status/gi, 'Service Status')
     .replace(/Model Prediction/gi, 'Expected Demand')
-    .replace(/Model Inference/gi, 'Check Forecast')
+    .replace(/Model Inference/gi, 'Generate Predictions')
     .replace(/Predicted Occupancy/gi, 'Expected Bed Usage')
     .replace(/Data Synchronization/gi, 'Update Information')
     .replace(/System Initialization/gi, 'Getting Ready')
@@ -194,14 +205,42 @@ export function friendlyEventMessage(msg: string, isAdmin: boolean): string {
     .replace(/Backend Connection/gi, 'System Status')
     .replace(/Database Connection Failed/gi, 'Unable to Load Information')
     .replace(/API Error/gi, 'Something went wrong')
-    .replace(/Human Approval Gate/gi, 'Approval Needed')
-    .replace(/Execution ID/gi, 'Reference Number')
+    .replace(/Human Approval Gate/gi, 'Approval Required')
+    .replace(/Execution ID/gi, 'Case Reference')
     .replace(/Workflow Status/gi, 'Request Status')
+    .replace(/re-?optimi[sz]ation/gi, 're-check')
+    .replace(/NO_REPLANNING_REQUIRED/g, 'No Hospital Change Needed')
+    .replace(/REPLANNING_TRIGGERED_ALTERNATIVE_READY/g, 'Alternative Hospital Found')
     .replace(/OR-Tools/gi, 'Hospital Check')
     .replace(/CP-SAT/gi, 'Hospital Check')
     .replace(/WebSocket/gi, 'Live Updates')
     .replace(/FastAPI/gi, 'Hospital Service')
     .replace(/PostgreSQL|SQLite/gi, 'records');
+}
+
+export function friendlyRecommendationReason(
+  raw?: string | null,
+  isAdmin = false,
+  opts?: { distanceKm?: number | string | null; status?: string | null }
+): string {
+  if (isAdmin && raw) return raw;
+  const distNum = typeof opts?.distanceKm === 'number' ? opts.distanceKm : Number(opts?.distanceKm);
+  const hasDist = Number.isFinite(distNum) && distNum > 0;
+  const distPhrase = hasDist ? ` (${distNum.toFixed(1)} km away)` : '';
+  const statusText = opts?.status && String(opts.status).toLowerCase().includes('limited')
+    ? 'is operating with limited capacity'
+    : 'is open and ready for care';
+  if (!raw) {
+    return `Recommended because this hospital meets the patient's medical needs, has suitable available resources, and ${statusText}${distPhrase}.`;
+  }
+  const lower = raw.toLowerCase();
+  if (lower.includes('total_score') || lower.includes('hard medical compatibility') || lower.includes('haversine')) {
+    return `Recommended because this hospital meets the patient's medical requirements, has suitable available beds and staff, ${statusText}, and is a strong nearby match${distPhrase}.`;
+  }
+  if (lower.includes('no suitable') || lower.includes('no compatible')) {
+    return 'No open hospital currently meets all medical and bed requirements. Please escalate for manual review.';
+  }
+  return friendlyEventMessage(raw, false);
 }
 
 export const AGENT_DISPLAY_NAMES: Record<string, { staff: string; admin: string; desc: string }> = {
@@ -213,22 +252,32 @@ export const AGENT_DISPLAY_NAMES: Record<string, { staff: string; admin: string;
   hospital_intelligence: {
     staff: 'Hospital Information',
     admin: 'Hospital Information (Hospital Intelligence Agent)',
-    desc: 'Checks open hospitals, free beds, and expected demand.',
+    desc: 'Reviews open hospitals, available beds, and expected demand.',
   },
   intelligent_dispatch: {
-    staff: 'Recommended Hospital',
-    admin: 'Recommended Hospital (Intelligent Dispatch Agent)',
-    desc: 'Matches patient needs, open beds, and distance to rank suitable hospitals.',
+    staff: 'Hospital Recommendation',
+    admin: 'Hospital Recommendation (Intelligent Dispatch Agent)',
+    desc: 'Matches patient needs, open beds, and distance to suggest hospitals.',
   },
   resource_optimization: {
-    staff: 'Find Best Hospital',
-    admin: 'Find Best Hospital (Resource Optimization Engine)',
-    desc: 'Checks shared beds, ventilators, and staff so nothing is double-booked.',
+    staff: 'Best Hospital Selection',
+    admin: 'Best Hospital Selection (Resource Optimization Engine)',
+    desc: 'Selects the best option while checking shared beds and staff.',
+  },
+  multi_agent_orchestrator: {
+    staff: 'Coordination Process',
+    admin: 'Coordination Process (LangGraph Multi-Agent Orchestrator)',
+    desc: 'Guides every step of the case and pauses for staff approval.',
+  },
+  human_approval_gate: {
+    staff: 'Approval Required',
+    admin: 'Approval Required (Human Approval Gate)',
+    desc: 'Waits for an authorized team member to approve or reject.',
   },
   dynamic_replanning: {
     staff: 'Find Another Hospital',
     admin: 'Find Another Hospital (Dynamic Replanning Agent)',
-    desc: 'Finds backup hospitals if beds run out or a hospital closes.',
+    desc: 'Checks for changes and prepares a backup hospital when needed.',
   },
 };
 

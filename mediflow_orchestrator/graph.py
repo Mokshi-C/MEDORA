@@ -190,6 +190,13 @@ def resume_workflow(
     """Resume a paused ``human_approval`` interrupt using LangGraph ``Command(resume=...)``."""
     from langgraph.types import Command
 
+    cp = getattr(compiled_graph, "checkpointer", None)
+    if cp is not None and hasattr(cp, "clear_failed_resume_writes"):
+        try:
+            cp.clear_failed_resume_writes(workflow_id)
+        except Exception:
+            pass
+
     config = make_thread_config(workflow_id)
     result = compiled_graph.invoke(Command(resume=human_decision_payload), config=config)
     if registry is not None:

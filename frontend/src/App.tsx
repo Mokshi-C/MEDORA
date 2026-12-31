@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { DataProvider, useData } from './context/DataContext';
@@ -6,28 +6,43 @@ import { canAccessRoute, type MedoraRole } from './lib/auth';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { CursorSpotlight } from './components/GlassEffects';
 import { SpatialShell } from './components/SpatialShell';
-import { LandingPage } from './pages/LandingPage';
-import { LoginPage, RegisterPage } from './pages/AuthPages';
 import { CommandCentrePage } from './pages/CommandCentrePage';
-import { HospitalNetworkPage } from './pages/HospitalNetworkPage';
-import { AmbulanceMapPage } from './pages/AmbulanceMapPage';
-import { PatientAllocationPage } from './pages/PatientAllocationPage';
-import { ResourceAnalyticsPage } from './pages/ResourceAnalyticsPage';
-import { AgentActivityPage } from './pages/AgentActivityPage';
-import { DynamicReplanningPage } from './pages/DynamicReplanningPage';
-import { ReportsPage } from './pages/ReportsPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { UserManagementPage } from './pages/UserManagementPage';
 
-/* Effect 6: Smooth Framer Motion Page Transitions across all 11 routes */
+// Lazy-load secondary & heavy routes (Three.js Landing, Leaflet Map, Recharts Analytics,
+// Agent Activity, etc.) so initial Home Desk load is fast and light.
+const LandingPage = lazy(() => import('./pages/LandingPage').then((m) => ({ default: m.LandingPage })));
+const LoginPage = lazy(() => import('./pages/AuthPages').then((m) => ({ default: m.LoginPage })));
+const RegisterPage = lazy(() => import('./pages/AuthPages').then((m) => ({ default: m.RegisterPage })));
+const HospitalNetworkPage = lazy(() => import('./pages/HospitalNetworkPage').then((m) => ({ default: m.HospitalNetworkPage })));
+const AmbulanceMapPage = lazy(() => import('./pages/AmbulanceMapPage').then((m) => ({ default: m.AmbulanceMapPage })));
+const PatientAllocationPage = lazy(() => import('./pages/PatientAllocationPage').then((m) => ({ default: m.PatientAllocationPage })));
+const ResourceAnalyticsPage = lazy(() => import('./pages/ResourceAnalyticsPage').then((m) => ({ default: m.ResourceAnalyticsPage })));
+const AgentActivityPage = lazy(() => import('./pages/AgentActivityPage').then((m) => ({ default: m.AgentActivityPage })));
+const DynamicReplanningPage = lazy(() => import('./pages/DynamicReplanningPage').then((m) => ({ default: m.DynamicReplanningPage })));
+const ReportsPage = lazy(() => import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const UserManagementPage = lazy(() => import('./pages/UserManagementPage').then((m) => ({ default: m.UserManagementPage })));
+
+const RouteFallback: React.FC = () => (
+  <div className="min-h-[38vh] flex items-center justify-center">
+    <div className="glass-panel glass-panel-strong rounded-full px-5 py-2.5 text-xs font-semibold text-[#5b3cc4] inline-flex items-center gap-2.5">
+      <span className="w-2 h-2 rounded-full bg-[#a78bfa] animate-pulse" />
+      Loading view…
+    </div>
+  </div>
+);
+
+/* Smooth Framer Motion Page Transitions across all routes */
 const PageFrame: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <motion.div
-    initial={{ opacity: 0, y: 12 }}
+    initial={{ opacity: 0, y: 10 }}
     animate={{ opacity: 1, y: 0 }}
-    exit={{ opacity: 0, y: -8 }}
-    transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+    exit={{ opacity: 0, y: -6 }}
+    transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
   >
-    <ErrorBoundary scope="route">{children}</ErrorBoundary>
+    <ErrorBoundary scope="route">
+      <Suspense fallback={<RouteFallback />}>{children}</Suspense>
+    </ErrorBoundary>
   </motion.div>
 );
 

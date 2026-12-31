@@ -19,7 +19,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   public componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error(`[MediFlow ErrorBoundary:${this.props.scope ?? 'root'}]`, error, info);
+    console.error(`[MEDORA AI ErrorBoundary:${this.props.scope ?? 'root'}]`, error, info);
   }
 
   private handleReset = () => {

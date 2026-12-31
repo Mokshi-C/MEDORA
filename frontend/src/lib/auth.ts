@@ -38,6 +38,7 @@ export interface AuthServerConfig {
   local_auth_configured?: boolean;
   google_configured?: boolean;
   google_client_id?: string | null;
+  universal_approval_enabled?: boolean;
 }
 
 export const ROLE_LABELS: Record<MedoraRole, string> = {
@@ -184,7 +185,7 @@ export async function fetchVerifiedUser(
     throw new Error('Your session is invalid or expired. Please sign in again.');
   }
   if (res.status === 403) {
-    throw new Error('Your account does not have access to MEDORA.');
+    throw new Error('Your account does not have access to MEDORA AI.');
   }
   if (!res.ok) {
     throw new Error('Unable to verify your account right now. Please try again.');
@@ -197,12 +198,17 @@ export async function postLocalRegister(
   payload: { full_name: string; email: string; password: string; confirm_password: string }
 ): Promise<{ accessToken: string; expiresAtMs: number; user: AuthUserProfile }> {
   const url = `${apiBaseUrl.replace(/\/$/, '')}/auth/register`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify(payload),
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error('Unable to connect to the sign-in service. Please make sure the server is running and try again.');
+  }
   const body = (await res.json().catch(() => ({}))) as {
     access_token?: string;
     expires_in?: number;
@@ -227,12 +233,17 @@ export async function postLocalLogin(
   password: string
 ): Promise<{ accessToken: string; expiresAtMs: number; user: AuthUserProfile }> {
   const url = `${apiBaseUrl.replace(/\/$/, '')}/auth/login`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify({ email: email.trim(), password }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ email: email.trim(), password }),
+    });
+  } catch {
+    throw new Error('Unable to connect to the sign-in service. Please make sure the server is running and try again.');
+  }
   const body = (await res.json().catch(() => ({}))) as {
     access_token?: string;
     expires_in?: number;
@@ -256,12 +267,17 @@ export async function postGoogleCredential(
   credential: string
 ): Promise<{ accessToken: string; expiresAtMs: number; user: AuthUserProfile }> {
   const url = `${apiBaseUrl.replace(/\/$/, '')}/auth/google`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify({ credential }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ credential }),
+    });
+  } catch {
+    throw new Error('Unable to connect to the sign-in service. Please make sure the server is running and try again.');
+  }
   const body = (await res.json().catch(() => ({}))) as {
     access_token?: string;
     expires_in?: number;
@@ -390,4 +406,13 @@ export function canAccessRoute(role: MedoraRole | null | undefined, allowed?: Me
   if (!allowed || allowed.length === 0) return true;
   if (!role) return false;
   return allowed.includes(role);
+}
+
+export function canApproveExecutions(
+  role: MedoraRole | null | undefined,
+  universalApprovalEnabled = true
+): boolean {
+  if (universalApprovalEnabled) return true;
+  if (!role) return true;
+  return role === 'ADMIN' || role === 'HOSPITAL_ADMIN' || role === 'DISPATCH_OPERATOR';
 }

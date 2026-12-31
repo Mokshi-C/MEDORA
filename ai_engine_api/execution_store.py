@@ -22,32 +22,32 @@ STATE_DB_PATH = PROJECT_ROOT / "ai_engine_api_state" / "medora_executions.db"
 
 AGENT_META: Dict[str, Dict[str, str]] = {
     "emergency_intelligence": {
-        "name": "Emergency Assessment (Emergency Intelligence Agent)",
-        "description": "Validates incoming emergency payload, clinician-confirmed severity, specialty, bed type, and coordinates.",
+        "name": "Emergency Assessment",
+        "description": "Checks patient details, urgency level, and required care.",
     },
     "hospital_intelligence": {
-        "name": "Hospital Availability (Hospital Intelligence Agent)",
-        "description": "Evaluates operational status, observed capacity, and runs all 3 trained XGBoost pipelines (+3h forecasts).",
+        "name": "Hospital Information",
+        "description": "Reviews open hospitals, available beds, and expected demand.",
     },
     "intelligent_dispatch": {
-        "name": "Hospital Recommendation (Intelligent Dispatch Agent)",
-        "description": "Applies hard medical compatibility checks, Haversine straight-line distance, and explainable hospital ranking.",
+        "name": "Hospital Recommendation",
+        "description": "Matches patient needs, open beds, and distance to suggest hospitals.",
     },
     "resource_optimization": {
-        "name": "Resource Allocation (Resource Optimization Engine)",
-        "description": "Runs Phase 5 shared-resource constraints and Google OR-Tools CP-SAT multi-patient optimization.",
+        "name": "Best Hospital Selection",
+        "description": "Selects the best option while checking shared beds and staff.",
     },
     "multi_agent_orchestrator": {
-        "name": "Coordination Process (LangGraph Multi-Agent Orchestrator)",
-        "description": "Executes the stateful LangGraph workflow with persistent checkpointing and pauses at mandatory human approval.",
+        "name": "Coordination Process",
+        "description": "Guides every step of the case and pauses for staff approval.",
     },
     "human_approval_gate": {
-        "name": "Approval Required (Human Approval Gate)",
-        "description": "Enforces mandatory staff review and records approve, reject, or external escalation decisions before dispatch.",
+        "name": "Approval Required",
+        "description": "Waits for an authorized team member to approve or reject.",
     },
     "dynamic_replanning": {
-        "name": "Alternative Hospital Planning (Dynamic Replanning Agent)",
-        "description": "Detects hospital closures/capacity changes, checks ML surge risk, and evaluates backup hospitals via OR-Tools CP-SAT.",
+        "name": "Find Another Hospital",
+        "description": "Checks for changes and prepares a backup hospital when needed.",
     },
 }
 
@@ -126,6 +126,24 @@ class ExecutionStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS allocation_history (
+                    allocation_id TEXT PRIMARY KEY,
+                    execution_id TEXT NOT NULL,
+                    emergency_id TEXT NOT NULL,
+                    hospital_id TEXT NOT NULL,
+                    reviewer_id TEXT NOT NULL,
+                    bed_type_reserved TEXT NOT NULL,
+                    ventilator_reserved INTEGER NOT NULL DEFAULT 0,
+                    reserved_at_utc TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS ix_alloc_hist_emergency ON allocation_history (emergency_id, reserved_at_utc DESC)"
+            )
             conn.commit()
 
     def _load_from_db(self) -> None:
@@ -169,6 +187,8 @@ class ExecutionStore:
             "workflow_id": workflow_id,
             "status": "running",
             "approval_status": "pending",
+            "workflow_resume_status": "not_started",
+            "workflow_resume_error": None,
             "created_at_utc": now,
             "updated_at_utc": now,
             "completed_at_utc": None,
@@ -258,6 +278,9 @@ class ExecutionStore:
         approval_status: str,
         decision_entry: Dict[str, Any],
         workflow_status: str,
+        *,
+        workflow_resume_status: str = "resumed",
+        workflow_resume_error: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
@@ -266,10 +289,38 @@ class ExecutionStore:
                 return None
             rec["approval_status"] = approval_status
             rec["status"] = workflow_status
+            rec["workflow_resume_status"] = workflow_resume_status
+            rec["workflow_resume_error"] = workflow_resume_error
             rec["updated_at_utc"] = now
             if approval_status in ("approved", "rejected", "escalated_external", "cancelled"):
                 rec["completed_at_utc"] = now
             rec.setdefault("decision_history", []).append(decision_entry)
+            self._persist(rec)
+            return rec
+
+    def update_resume_status(
+        self,
+        execution_id: str,
+        *,
+        workflow_status: str,
+        workflow_resume_status: str,
+        workflow_resume_error: Optional[str] = None,
+        langgraph_status: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Update workflow resume outcome without duplicating the saved human approval decision."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            rec = self._executions.get(execution_id)
+            if rec is None:
+                return None
+            rec["status"] = workflow_status
+            rec["workflow_resume_status"] = workflow_resume_status
+            rec["workflow_resume_error"] = workflow_resume_error
+            rec["updated_at_utc"] = now
+            if langgraph_status and rec.get("decision_history"):
+                rec["decision_history"][-1]["langgraph_status"] = langgraph_status
+            if rec.get("decision_history"):
+                rec["decision_history"][-1]["workflow_resume_status"] = workflow_resume_status
             self._persist(rec)
             return rec
 
@@ -392,12 +443,27 @@ class ExecutionStore:
 
         return {**rec, "agents": agents, "agent_statuses": statuses}
 
-    def get(self, execution_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, execution_id: str, *, include_raw: bool = True) -> Optional[Dict[str, Any]]:
         with self._lock:
             rec = self._executions.get(execution_id)
             if rec is None:
                 return None
-            return self._with_derived_legacy_stages(rec)
+            norm = self._with_derived_legacy_stages(rec)
+            if include_raw:
+                return norm
+            # Slim projection for fast UI reads (omits bulky raw result/input dumps).
+            slim_agents: Dict[str, Any] = {}
+            for aid, a in (norm.get("agents") or {}).items():
+                slim_agents[aid] = {
+                    k: v
+                    for k, v in a.items()
+                    if k not in ("input", "output", "processing_details")
+                }
+            return {
+                **{k: v for k, v in norm.items() if k != "result"},
+                "agents": slim_agents,
+                "has_result": norm.get("result") is not None,
+            }
 
     def get_agent_record(self, execution_id: str, agent_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -613,6 +679,53 @@ class ExecutionStore:
                 ).fetchall()
         return {hid: json.loads(raw) for hid, raw in rows}
 
+    def get_latest_execution_for_emergency(self, emergency_id: str) -> Optional[Dict[str, Any]]:
+        eid = str(emergency_id).strip()
+        with self._lock:
+            for exec_id in reversed(self._order):
+                rec = self._executions.get(exec_id)
+                if rec and str(rec.get("emergency_id") or "") == eid:
+                    return self._with_derived_legacy_stages(rec)
+        return None
+
+    def find_pending_executions_for_hospital(self, hospital_id: str) -> List[Dict[str, Any]]:
+        hid = str(hospital_id).strip().upper()
+        matched: List[Dict[str, Any]] = []
+        with self._lock:
+            for exec_id in reversed(self._order):
+                rec = self._executions.get(exec_id)
+                if not rec:
+                    continue
+                if rec.get("approval_status") != "pending":
+                    continue
+                res = rec.get("result") or {}
+                disp_top = (res.get("dispatch_recommendation") or {}).get("recommended_hospital")
+                rec_hid = str((disp_top or {}).get("hospital_id") or "").upper()
+                opt_assigns = ((res.get("optimization_result") or {}).get("optimization_result") or {}).get("patient_assignments") or []
+                assigned_hids = {str(a.get("assigned_hospital_id") or "").upper() for a in opt_assigns if isinstance(a, dict)}
+                if rec_hid == hid or hid in assigned_hids:
+                    matched.append(
+                        {
+                            "execution_id": rec["execution_id"],
+                            "emergency_id": rec["emergency_id"],
+                            "workflow_id": rec["workflow_id"],
+                            "status": rec["status"],
+                        }
+                    )
+        return matched
+
+    def mark_execution_needs_reassessment(self, execution_id: str, reason: str, hospital_id: str) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            rec = self._executions.get(execution_id)
+            if rec is None:
+                return
+            rec["needs_reassessment"] = True
+            rec["reassessment_reason"] = reason
+            rec["reassessment_hospital_id"] = str(hospital_id).strip().upper()
+            rec["updated_at_utc"] = now_iso
+            self._persist(rec)
+
     def clear_hospital_override(self, hospital_id: str) -> bool:
         hid = str(hospital_id).strip().upper()
         with self._lock:
@@ -623,6 +736,226 @@ class ExecutionStore:
                 )
                 conn.commit()
         return cur.rowcount > 0
+
+    def reserve_hospital_capacity_atomic(
+        self,
+        *,
+        hospital_id: str,
+        base_hospital_record: Dict[str, Any],
+        required_bed_type: str,
+        requires_icu: bool,
+        requires_ventilator: bool,
+        emergency_id: str,
+        execution_id: str,
+        reviewer_id: str,
+    ) -> tuple[bool, Dict[str, Any]]:
+        """Atomically re-verify live capacity and reserve 1 bed (+ ventilator if required).
+
+        Uses SQLite ``BEGIN IMMEDIATE`` to prevent double allocation across concurrent
+        approval requests. Never fabricates capacity or modifies source CSV files.
+        """
+        from uuid import uuid4
+
+        hid = str(hospital_id).strip().upper()
+        bed_norm = str(required_bed_type or "general").strip().lower()
+        need_icu = bool(requires_icu) or bed_norm == "icu"
+        need_field = (
+            "available_icu_beds"
+            if need_icu
+            else ("available_emergency_beds" if bed_norm == "emergency" else "available_general_beds")
+        )
+        need_vent = bool(requires_ventilator)
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        base_obs = base_hospital_record.get("observed_dispatchable_resources") or {}
+        base_da = base_hospital_record.get("dispatch_assessment") or {}
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.isolation_level = None
+                conn.execute("BEGIN IMMEDIATE")
+
+                existing_alloc = conn.execute(
+                    "SELECT allocation_id, hospital_id FROM allocation_history WHERE emergency_id = ? LIMIT 1",
+                    (str(emergency_id),),
+                ).fetchone()
+                if existing_alloc is not None:
+                    conn.execute("ROLLBACK")
+                    return False, {
+                        "code": "DOUBLE_ALLOCATION_BLOCKED",
+                        "message": f"Emergency '{emergency_id}' already has an active bed reservation ({existing_alloc[0]} at {existing_alloc[1]}).",
+                    }
+
+                ov_row = conn.execute(
+                    "SELECT payload_json FROM hospital_overrides WHERE hospital_id = ?",
+                    (hid,),
+                ).fetchone()
+                current_ov = json.loads(ov_row[0]) if ov_row else {"hospital_id": hid}
+
+                cur_status = str(current_ov.get("operating_status") or base_da.get("operating_status") or "Operational")
+                if cur_status == "Completely Unavailable":
+                    conn.execute("ROLLBACK")
+                    return False, {
+                        "code": "HOSPITAL_UNAVAILABLE",
+                        "message": f"Hospital {hid} is currently closed / unavailable. Run Dynamic Replanning to select an alternative hospital.",
+                        "operating_status": cur_status,
+                    }
+
+                before_counts = {
+                    "available_general_beds": int(
+                        current_ov["available_general_beds"]
+                        if current_ov.get("available_general_beds") is not None
+                        else (base_obs.get("available_general_beds") or 0)
+                    ),
+                    "available_icu_beds": int(
+                        current_ov["available_icu_beds"]
+                        if current_ov.get("available_icu_beds") is not None
+                        else (base_obs.get("available_icu_beds") or 0)
+                    ),
+                    "available_emergency_beds": int(
+                        current_ov["available_emergency_beds"]
+                        if current_ov.get("available_emergency_beds") is not None
+                        else (base_obs.get("available_emergency_beds") or 0)
+                    ),
+                    "available_ventilators": int(
+                        current_ov["available_ventilators"]
+                        if current_ov.get("available_ventilators") is not None
+                        else (base_obs.get("available_ventilators") or 0)
+                    ),
+                }
+
+                if before_counts[need_field] < 1:
+                    conn.execute("ROLLBACK")
+                    return False, {
+                        "code": "CAPACITY_NO_LONGER_AVAILABLE",
+                        "message": f"Hospital {hid} no longer has an available {need_field.replace('available_', '').replace('_', ' ')}. Run Dynamic Replanning to choose another suitable hospital.",
+                        "before_counts": before_counts,
+                    }
+
+                if need_vent and before_counts["available_ventilators"] < 1:
+                    conn.execute("ROLLBACK")
+                    return False, {
+                        "code": "VENTILATOR_NO_LONGER_AVAILABLE",
+                        "message": f"Hospital {hid} no longer has an available ventilator. Run Dynamic Replanning to choose another suitable hospital.",
+                        "before_counts": before_counts,
+                    }
+
+                after_counts = dict(before_counts)
+                after_counts[need_field] = before_counts[need_field] - 1
+                if need_vent:
+                    after_counts["available_ventilators"] = before_counts["available_ventilators"] - 1
+
+                current_ov["hospital_id"] = hid
+                current_ov["operating_status"] = cur_status
+                current_ov[need_field] = after_counts[need_field]
+                if need_vent:
+                    current_ov["available_ventilators"] = after_counts["available_ventilators"]
+                current_ov["updated_at_utc"] = now_iso
+
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO hospital_overrides (hospital_id, updated_at_utc, payload_json)
+                    VALUES (?, ?, ?)
+                    """,
+                    (hid, now_iso, json.dumps(current_ov)),
+                )
+
+                allocation_id = f"ALLOC-{uuid4().hex[:10].upper()}"
+                reservation = {
+                    "allocation_id": allocation_id,
+                    "execution_id": execution_id,
+                    "emergency_id": emergency_id,
+                    "hospital_id": hid,
+                    "reviewer_id": reviewer_id,
+                    "bed_type_reserved": "icu" if need_icu else bed_norm,
+                    "bed_field_decremented": need_field,
+                    "ventilator_reserved": need_vent,
+                    "before_counts": before_counts,
+                    "after_counts": after_counts,
+                    "reserved_at_utc": now_iso,
+                    "reservation_scope": "local_operational_override_store",
+                }
+                conn.execute(
+                    """
+                    INSERT INTO allocation_history (
+                        allocation_id, execution_id, emergency_id, hospital_id,
+                        reviewer_id, bed_type_reserved, ventilator_reserved, reserved_at_utc, payload_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        allocation_id,
+                        execution_id,
+                        emergency_id,
+                        hid,
+                        reviewer_id,
+                        reservation["bed_type_reserved"],
+                        1 if need_vent else 0,
+                        now_iso,
+                        json.dumps(reservation),
+                    ),
+                )
+                conn.execute("COMMIT")
+                return True, reservation
+            except Exception as exc:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                return False, {
+                    "code": "RESERVATION_ERROR",
+                    "message": f"Failed to reserve hospital capacity: {exc}",
+                }
+            finally:
+                conn.close()
+
+    def release_hospital_reservation(self, reservation: Dict[str, Any]) -> None:
+        """Compensating rollback if workflow resume fails after atomic bed reservation."""
+        hid = str(reservation.get("hospital_id") or "").strip().upper()
+        alloc_id = str(reservation.get("allocation_id") or "")
+        field = str(reservation.get("bed_field_decremented") or "")
+        need_vent = bool(reservation.get("ventilator_reserved"))
+        if not hid or not field:
+            return
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.isolation_level = None
+                conn.execute("BEGIN IMMEDIATE")
+                ov_row = conn.execute(
+                    "SELECT payload_json FROM hospital_overrides WHERE hospital_id = ?",
+                    (hid,),
+                ).fetchone()
+                if ov_row:
+                    ov = json.loads(ov_row[0])
+                    if ov.get(field) is not None:
+                        ov[field] = int(ov[field]) + 1
+                    if need_vent and ov.get("available_ventilators") is not None:
+                        ov["available_ventilators"] = int(ov["available_ventilators"]) + 1
+                    ov["updated_at_utc"] = datetime.now(timezone.utc).isoformat()
+                    conn.execute(
+                        "UPDATE hospital_overrides SET updated_at_utc = ?, payload_json = ? WHERE hospital_id = ?",
+                        (ov["updated_at_utc"], json.dumps(ov), hid),
+                    )
+                if alloc_id:
+                    conn.execute("DELETE FROM allocation_history WHERE allocation_id = ?", (alloc_id,))
+                conn.execute("COMMIT")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+            finally:
+                conn.close()
+
+    def list_allocation_history(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT payload_json FROM allocation_history ORDER BY reserved_at_utc DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+        return [json.loads(r[0]) for r in rows]
 
 
 class WebSocketManager:

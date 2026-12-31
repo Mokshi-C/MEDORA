@@ -17,8 +17,10 @@ import {
   loadMLValidation,
   loadPhase8Benchmark,
   patchEmergencyStatus,
+  postApprovalAction,
   postBatchOptimization,
   postHospitalIntelligence,
+  postOrchestrateRegistered,
   postRegisterEmergency,
   postSingleDispatch,
   postWorkflowApprove,
@@ -51,6 +53,7 @@ import {
   type MedoraRole,
   type StoredAuthSession,
 } from '../lib/auth';
+import { friendlyError } from '../lib/labels';
 import type {
   BedType,
   HospitalIntelligenceReport,
@@ -100,6 +103,9 @@ export interface EmergencySubmission {
   bedType: BedType;
   requiresIcu: boolean;
   requiresVentilator: boolean;
+  requiresOxygen?: boolean;
+  patientCondition?: string;
+  operationalNotes?: string;
   clinicianId: string;
   latitude: number;
   longitude: number;
@@ -155,6 +161,7 @@ interface DataContextValue {
   enqueueEmergency: (sub: EmergencySubmission) => { ok: boolean; error?: string };
   enqueueBurst: (count: number) => void;
   updateEmergencyStatus: (id: string, status: QueuedEmergency['status'], note?: string) => void;
+  decisionBusyIds: Record<string, boolean>;
   clearCompletedQueue: () => void;
   motion: MotionPreferences;
   setMotion: React.Dispatch<React.SetStateAction<MotionPreferences>>;
@@ -229,6 +236,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [queue, setQueue] = useState<QueuedEmergency[]>([]);
+  const [decisionBusyIds, setDecisionBusyIds] = useState<Record<string, boolean>>({});
   const [activeRequests, setActiveRequests] = useState(0);
   const [lastAgentRun, setLastAgentRun] = useState<LiveAgentRunState>(INITIAL_AGENT_RUN);
   const [forecastTimestampUtc, setForecastTimestampUtc] = useState<string>('2025-06-29T20:00:00Z');
@@ -423,6 +431,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const abortRef = useRef<AbortController | null>(null);
   const agentAbortRef = useRef<AbortController | null>(null);
+  const staticLoadedRef = useRef<boolean>(false);
   const runSeqRef = useRef<number>(0);
   const liveInfSeqRef = useRef<number>(0);
   const forecastTsRef = useRef<string>(forecastTimestampUtc);
@@ -440,10 +449,77 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (ctrl.signal.aborted) return;
       setBackendHealth(health);
 
-      // Prefer live FastAPI XGBoost inference when backend is connected; fall back to verified JSON only if offline.
+      // Phase 1 (fast Home Desk render): fetch essential summary & emergency list FIRST.
+      const [sRes, eRes] = await Promise.allSettled([
+        health.liveBackendConnected ? getDashboardSummary(ctrl.signal) : Promise.resolve(null),
+        health.liveBackendConnected ? listRegisteredEmergencies(50, ctrl.signal) : Promise.resolve(null),
+      ]);
+      if (ctrl.signal.aborted) return;
+      if (sRes.status === 'fulfilled' && sRes.value) setDashboardSummary(sRes.value);
+      if (eRes.status === 'fulfilled' && eRes.value && Array.isArray(eRes.value.items)) {
+        const mappedStatus = (item: typeof eRes.value.items[number]): QueuedEmergency['status'] => {
+          const lower = String(item.status || '').toLowerCase();
+          if (lower === 'approved' || lower === 'resolved') return 'APPROVED';
+          if (lower === 'rejected' || lower === 'cancelled') return 'REJECTED';
+          if (lower === 'failed') return 'FAILED';
+          if (lower === 'escalated_external') return 'ESCALATED';
+          if (lower === 'coordinating' || item.assessment_status === 'coordinating') return 'EVALUATING';
+          if (item.has_assessment === false || item.assessment_status === 'pending') return 'ASSESSMENT_PENDING';
+          if (item.assessment_status === 'no_suitable_hospital' && !item.recommended_hospital_id) {
+            return 'NO_MATCHING_HOSPITAL';
+          }
+          return 'AWAITING_HUMAN_APPROVAL';
+        };
+        const seen = new Set<string>();
+        const uniqueItems = eRes.value.items.filter((item) => {
+          const key = String(item.emergency_id || '').trim();
+          if (!key || seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        setQueue(
+          uniqueItems.map((item) => ({
+            id: `db-${item.emergency_id}`,
+            patientId: item.patient_id,
+            emergencyId: item.emergency_id,
+            severity: item.severity,
+            specialty: item.required_specialty,
+            bedType: item.required_bed_type,
+            requiresIcu: item.requires_icu,
+            requiresVentilator: item.requires_ventilator,
+            clinicianId: item.clinician_id,
+            latitude: item.latitude,
+            longitude: item.longitude,
+            submittedAtUtc: item.registered_at_utc,
+            status: mappedStatus(item),
+            recommendedHospitalId: item.recommended_hospital_id ?? null,
+            recommendedHospitalName: item.recommended_hospital_name ?? null,
+            distanceKm: item.distance_km ?? null,
+            compatibleCount: item.compatible_count ?? 0,
+            hasAssessment: Boolean(item.has_assessment),
+            assessmentStatus: item.assessment_status,
+            availableGeneralBeds: item.confirmed_available_general_beds ?? null,
+            availableIcuBeds: item.confirmed_available_icu_beds ?? null,
+            availableVentilators: item.confirmed_available_ventilators ?? null,
+            recommendedHospitalStatus: item.recommended_hospital_status ?? null,
+            approvalStatus: item.approval_status ?? null,
+            bedReserved: Boolean(item.bed_reserved),
+            allocationId: item.allocation_id ?? null,
+            needsReassessment: Boolean(item.needs_reassessment),
+            recommendationExplanation: item.recommendation_explanation ?? null,
+            executionId: item.latest_execution_id ?? undefined,
+            workflowId: item.latest_workflow_id ?? undefined,
+            source: 'FASTAPI_LIVE',
+          }))
+        );
+      }
+      // Unblock UI immediately while cached/live hospital forecasts load in parallel.
+      setLoading(false);
+
+      // Phase 2: Hospital intelligence (server-cached when unchanged) + one-time static validation JSONs.
       const tInf0 = performance.now();
       const reportPromise = health.liveBackendConnected
-        ? postHospitalIntelligence(forecastTsRef.current, true, ctrl.signal).then((env) => {
+        ? postHospitalIntelligence(forecastTsRef.current, true, ctrl.signal, false).then((env) => {
             if (env.status === 'OK' && env.data?.report) {
               return {
                 report: env.data.report,
@@ -459,12 +535,11 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             durationMs: null as number | null,
           }));
 
-      const [rRes, mRes, bRes, sRes, eRes] = await Promise.allSettled([
+      const shouldLoadStatic = !staticLoadedRef.current;
+      const [rRes, mRes, bRes] = await Promise.allSettled([
         reportPromise,
-        loadMLValidation(ctrl.signal),
-        loadPhase8Benchmark(ctrl.signal),
-        health.liveBackendConnected ? getDashboardSummary(ctrl.signal) : Promise.resolve(null),
-        health.liveBackendConnected ? listRegisteredEmergencies(50, ctrl.signal) : Promise.resolve(null),
+        shouldLoadStatic ? loadMLValidation(ctrl.signal) : Promise.resolve(null),
+        shouldLoadStatic ? loadPhase8Benchmark(ctrl.signal) : Promise.resolve(null),
       ]);
       if (ctrl.signal.aborted) return;
       if (rRes.status === 'fulfilled') {
@@ -497,42 +572,12 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           }));
         }
       }
-      if (mRes.status === 'fulfilled') setMlValidation(mRes.value);
-      if (bRes.status === 'fulfilled') setBenchmarks(bRes.value);
-      if (sRes.status === 'fulfilled' && sRes.value) setDashboardSummary(sRes.value);
-      if (eRes.status === 'fulfilled' && eRes.value && Array.isArray(eRes.value.items)) {
-        const mappedStatus = (raw: string): QueuedEmergency['status'] => {
-          const lower = raw.toLowerCase();
-          if (lower === 'approved' || lower === 'resolved') return 'APPROVED';
-          if (lower === 'rejected' || lower === 'cancelled') return 'REJECTED';
-          if (lower === 'failed') return 'FAILED';
-          if (lower === 'escalated_external') return 'ESCALATED';
-          if (lower === 'coordinating') return 'EVALUATING';
-          return 'AWAITING_HUMAN_APPROVAL';
-        };
-        setQueue(
-          eRes.value.items.map((item) => ({
-            id: `db-${item.emergency_id}`,
-            patientId: item.patient_id,
-            emergencyId: item.emergency_id,
-            severity: item.severity,
-            specialty: item.required_specialty,
-            bedType: item.required_bed_type,
-            requiresIcu: item.requires_icu,
-            requiresVentilator: item.requires_ventilator,
-            clinicianId: item.clinician_id,
-            latitude: item.latitude,
-            longitude: item.longitude,
-            submittedAtUtc: item.registered_at_utc,
-            status: mappedStatus(item.status),
-            recommendedHospitalId: null,
-            recommendedHospitalName: null,
-            distanceKm: null,
-            compatibleCount: 0,
-            workflowId: item.latest_workflow_id ?? undefined,
-            source: 'FASTAPI_LIVE',
-          }))
-        );
+      if (shouldLoadStatic) {
+        if (mRes.status === 'fulfilled' && mRes.value) setMlValidation(mRes.value);
+        if (bRes.status === 'fulfilled' && bRes.value) setBenchmarks(bRes.value);
+        if (mRes.status === 'fulfilled' || bRes.status === 'fulfilled') {
+          staticLoadedRef.current = true;
+        }
       }
     } finally {
       if (!ctrl.signal.aborted) {
@@ -567,7 +612,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setActiveRequests((n) => n + 1);
     const t0 = performance.now();
     try {
-      const env = await postHospitalIntelligence(targetAsOf, true);
+      const env = await postHospitalIntelligence(targetAsOf, true, undefined, true);
       if (seq !== liveInfSeqRef.current) return;
       if (env.status !== 'OK' || !env.data?.report) {
         throw new Error(env.error?.message ?? 'Forecast Unavailable.');
@@ -669,7 +714,9 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           return { ok: false, error: 'Superseded by a newer emergency submission.' };
         }
         if (dRes.status === 'ERROR') {
-          const msg = dRes.error?.message ?? 'Dispatch API returned an error.';
+          const msg = isAdminView
+            ? (dRes.error?.message ?? 'Dispatch API returned an error.')
+            : 'Unable to find matching hospitals right now.';
           setLastAgentRun((prev) =>
             prev.runSeq !== seq
               ? prev
@@ -1005,7 +1052,9 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             ? prev
             : {
                 ...prev,
-                apiError: err instanceof Error ? `Approval API failed: ${err.message}` : 'Approval API failed.',
+                apiError: isAdminView
+                  ? (err instanceof Error ? `Approval API failed: ${err.message}` : 'Approval API failed.')
+                  : 'Unable to save your approval decision right now. Please try again.',
               }
         );
       }
@@ -1079,67 +1128,91 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         request_timestamp_utc: report?.as_of_timestamp_utc ?? '2025-06-29T20:00:00Z',
       };
 
-      // Persist in SQLite first (when connected), then run live recommendation pipeline.
-      const registerAndRun = async () => {
-        if (backendHealth?.liveBackendConnected) {
-          await postRegisterEmergency({
-            emergency_id: entry.emergencyId,
-            patient_id: entry.patientId,
-            clinician_id: entry.clinicianId,
-            severity: entry.severity,
-            required_specialty: entry.specialty,
-            required_bed_type: entry.bedType,
-            emergency_category: specialtyToCategory(entry.specialty),
-            latitude: entry.latitude,
-            longitude: entry.longitude,
-            requires_icu: entry.requiresIcu,
-            requires_ventilator: entry.requiresVentilator,
-            requires_oxygen: false,
-            request_timestamp_utc: payload.request_timestamp_utc,
-          }).catch(() => null);
+      // Persist in backend first, then run the canonical 7-agent /ai/orchestrate pipeline
+      // so every submitted emergency has ONE unique record, ONE execution, and ONE approval entry.
+      const registerAndOrchestrate = async () => {
+        if (!backendHealth?.liveBackendConnected) {
+          throw new Error('Hospital service is offline. Please start the backend before submitting an emergency.');
         }
-        return runLiveAgentPipeline(payload);
+        const regRes = await postRegisterEmergency({
+          emergency_id: entry.emergencyId,
+          patient_id: entry.patientId,
+          clinician_id: entry.clinicianId,
+          severity: entry.severity,
+          required_specialty: entry.specialty,
+          required_bed_type: entry.bedType,
+          emergency_category: specialtyToCategory(entry.specialty),
+          latitude: entry.latitude,
+          longitude: entry.longitude,
+          requires_icu: entry.requiresIcu,
+          requires_ventilator: entry.requiresVentilator,
+          requires_oxygen: Boolean(sub.requiresOxygen),
+          patient_condition: sub.patientCondition?.trim() || null,
+          operational_notes: sub.operationalNotes?.trim() || null,
+          request_timestamp_utc: payload.request_timestamp_utc,
+        });
+        if (!regRes.ok) {
+          throw new Error(regRes.error ?? 'Emergency registration failed.');
+        }
+        const orch = await postOrchestrateRegistered(entry.emergencyId, payload.request_timestamp_utc);
+        applyOrchestrationResult(orch, payload);
+        return orch;
       };
 
-      void registerAndRun().then((res) => {
-        if (!res.ok || !res.rec) {
+      void registerAndOrchestrate()
+        .then((orch) => {
+          const resultObj = (orch.result ?? {}) as Record<string, unknown>;
+          const recObj = resultObj.dispatch_recommendation as RealDispatchRecommendation | undefined;
+          const top = recObj?.recommended_hospital ?? null;
+          const matchedHosp = top
+            ? report?.hospitals.find((h) => h.profile.hospital_id === top.hospital_id)
+            : undefined;
+          const hName = matchedHosp?.profile.hospital_name ?? top?.hospital_id ?? null;
           setQueue((prev) =>
             prev.map((q) =>
               q.id === itemId
-                ? { ...q, status: 'FAILED', rejectionNote: res.error ?? 'Unable to complete request.' }
+                ? {
+                    ...q,
+                    status: top ? 'AWAITING_HUMAN_APPROVAL' : 'NO_MATCHING_HOSPITAL',
+                    recommendedHospitalId: top?.hospital_id ?? null,
+                    recommendedHospitalName: hName,
+                    distanceKm: top?.distance_km ?? null,
+                    compatibleCount: top ? 1 + (recObj?.alternative_hospitals?.length ?? 0) : 0,
+                    hasAssessment: true,
+                    assessmentStatus: top ? 'assessed' : 'no_suitable_hospital',
+                    availableGeneralBeds: matchedHosp?.observed_dispatchable_resources.available_general_beds ?? null,
+                    availableIcuBeds: matchedHosp?.observed_dispatchable_resources.available_icu_beds ?? null,
+                    availableVentilators: matchedHosp?.observed_dispatchable_resources.available_ventilators ?? null,
+                    recommendedHospitalStatus: matchedHosp?.dispatch_assessment.operating_status ?? null,
+                    approvalStatus: orch.approval_status ?? 'pending',
+                    recommendationExplanation: recObj?.recommendation_explanation ?? null,
+                    executionId: orch.execution_id,
+                    workflowId: orch.workflow_id,
+                    source: 'FASTAPI_LIVE',
+                  }
                 : q
             )
           );
-          return;
-        }
-        const top = res.rec.recommended_hospital;
-        const hName = top
-          ? report?.hospitals.find((h) => h.profile.hospital_id === top.hospital_id)?.profile.hospital_name ?? top.hospital_id
-          : null;
-        setQueue((prev) =>
-          prev.map((q) =>
-            q.id === itemId
-              ? {
-                  ...q,
-                  status: top ? 'AWAITING_HUMAN_APPROVAL' : 'ESCALATED',
-                  recommendedHospitalId: top?.hospital_id ?? null,
-                  recommendedHospitalName: hName,
-                  distanceKm: top?.distance_km ?? null,
-                  compatibleCount: top ? 1 + res.rec!.alternative_hospitals.length : 0,
-                  workflowId: res.workflowId,
-                  source: 'FASTAPI_LIVE',
-                }
-              : q
-          )
-        );
-        if (backendHealth?.liveBackendConnected) {
           void getDashboardSummary().then(setDashboardSummary).catch(() => {});
-        }
-      });
+        })
+        .catch((err) => {
+          const rawMsg = err instanceof Error ? err.message : '';
+          const msg = isAdminView
+            ? (rawMsg || 'Unable to complete request.')
+            : friendlyError(rawMsg, 'Unable to complete request right now. Please try again.');
+          setError(msg);
+          setQueue((prev) =>
+            prev.map((q) =>
+              q.id === itemId
+                ? { ...q, status: 'FAILED', rejectionNote: msg }
+                : q
+            )
+          );
+        });
 
       return { ok: true };
     },
-    [queue, report, runLiveAgentPipeline, backendHealth?.liveBackendConnected]
+    [queue, report, applyOrchestrationResult, backendHealth?.liveBackendConnected]
   );
 
   const enqueueBurst = useCallback(
@@ -1169,28 +1242,92 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const updateEmergencyStatus = useCallback(
     (id: string, status: QueuedEmergency['status'], note?: string) => {
       const target = queue.find((q) => q.id === id);
-      setQueue((prev) =>
-        prev.map((q) => (q.id === id ? { ...q, status, rejectionNote: note ?? q.rejectionNote } : q))
-      );
-      if (target?.emergencyId && backendHealth?.liveBackendConnected && (status === 'APPROVED' || status === 'REJECTED')) {
+      if (!target) return;
+
+      // Always send Approve / Reject through the real backend approval & LangGraph resume endpoint
+      // tied to THIS emergency's own execution_id (never lastAgentRun, never fake optimistic success!).
+      if (status === 'APPROVED' || status === 'REJECTED') {
+        const action = status === 'APPROVED' ? 'approve' : 'reject';
+        const reviewer = authSession?.user.email || target.clinicianId || 'DR-REVIEWER-01';
+        const reason = note?.trim() || (status === 'APPROVED' ? `Approved from Home Desk for ${target.emergencyId}` : `Rejected from Home Desk for ${target.emergencyId}`);
+
+        setError(null);
+        const runDecision = async () => {
+          if (target.executionId) {
+            const res = await postApprovalAction(target.executionId, action, {
+              reviewer_id: reviewer,
+              reason,
+              approved_emergency_ids: status === 'APPROVED' ? [target.emergencyId] : [],
+            });
+            if (res.status >= 400) {
+              const rawMsg = String(res.data.message ?? res.data.detail ?? '');
+              throw new Error(
+                isAdminView
+                  ? (rawMsg || `Approval action failed (HTTP ${res.status}).`)
+                  : friendlyError(rawMsg, 'Unable to save your decision right now. Please try again.')
+              );
+            }
+            return res.data;
+          }
+          if (target.workflowId) {
+            const res = await postWorkflowApprove(target.workflowId, {
+              reviewer_id: reviewer,
+              decision: status,
+              approved_emergency_ids: status === 'APPROVED' ? [target.emergencyId] : [],
+              reviewer_note: reason,
+              decided_at_utc: new Date().toISOString(),
+            });
+            if (res.status === 'ERROR') {
+              throw new Error(res.error?.message ?? 'Approval action failed.');
+            }
+            return res;
+          }
+          throw new Error(`No coordination run found for ${target.emergencyId}. Run coordination first.`);
+        };
+
+        if (decisionBusyIds[id]) return;
+        setDecisionBusyIds((prev) => ({ ...prev, [id]: true }));
+        void runDecision()
+          .then(async (resData) => {
+            const dObj = (resData ?? {}) as Record<string, unknown>;
+            if (dObj.status === 'PARTIAL_OK' && dObj.workflow_resume_status === 'resume_failed') {
+              setError(
+                isAdminView
+                  ? `Decision saved, but workflow resume failed: ${String(dObj.workflow_resume_error ?? 'retry needed')}`
+                  : 'Decision saved. Coordination needs a quick retry to finish.'
+              );
+            }
+            await refreshAll();
+          })
+          .catch((err) => {
+            const rawMsg = err instanceof Error ? err.message : '';
+            setError(
+              isAdminView
+                ? (rawMsg || 'Unable to save approval decision.')
+                : friendlyError(rawMsg, 'Unable to save your decision right now. Please try again.')
+            );
+          })
+          .finally(() => {
+            setDecisionBusyIds((prev) => {
+              const next = { ...prev };
+              delete next[id];
+              return next;
+            });
+          });
+        return;
+      }
+
+      if (target.emergencyId && backendHealth?.liveBackendConnected) {
         void patchEmergencyStatus(
           target.emergencyId,
-          status === 'APPROVED' ? 'approved' : 'rejected',
+          status.toLowerCase(),
           note ?? `Updated from desk by ${target.clinicianId}`
         )
-          .then(() => getDashboardSummary().then(setDashboardSummary))
-          .catch(() => {});
-      }
-      if (target?.workflowId && (status === 'APPROVED' || status === 'REJECTED')) {
-        void submitWorkflowApproval(
-          status,
-          target.clinicianId,
-          note ?? `Queue reviewer marked ${target.emergencyId} as ${status}.`,
-          status === 'APPROVED' ? [target.emergencyId] : []
-        );
+          .then(() => refreshAll())
+          .catch((err) => setError(err instanceof Error ? err.message : 'Unable to update status.'));
       }
     },
-    [queue, submitWorkflowApproval, backendHealth?.liveBackendConnected]
+    [queue, decisionBusyIds, authSession?.user.email, backendHealth?.liveBackendConnected, refreshAll, isAdminView]
   );
 
   const clearCompletedQueue = useCallback(() => {
@@ -1222,6 +1359,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       enqueueEmergency,
       enqueueBurst,
       updateEmergencyStatus,
+      decisionBusyIds,
       clearCompletedQueue,
       motion,
       setMotion,
@@ -1263,6 +1401,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       enqueueEmergency,
       enqueueBurst,
       updateEmergencyStatus,
+      decisionBusyIds,
       clearCompletedQueue,
       motion,
       sessionUser,

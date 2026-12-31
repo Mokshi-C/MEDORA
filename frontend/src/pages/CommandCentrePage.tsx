@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -13,11 +13,38 @@ import {
   Zap,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { canApproveExecutions } from '../lib/auth';
 import { friendlyStatus } from '../lib/labels';
 import { GlassPanel, MagneticButton, TiltGlassCard } from '../components/GlassEffects';
 
 export const CommandCentrePage: React.FC = () => {
-  const { report, dashboardSummary, queue, activeRequests, enqueueBurst, updateEmergencyStatus, clearCompletedQueue, authSession } = useData();
+  const { report, dashboardSummary, backendHealth, error, queue, activeRequests, enqueueBurst, updateEmergencyStatus, decisionBusyIds, clearCompletedQueue, authSession, isAdminView } = useData();
+  const [queueFilter, setQueueFilter] = useState<'ACTIVE' | 'HISTORY' | 'ALL'>('ACTIVE');
+  const [visibleCount, setVisibleCount] = useState<number>(12);
+
+  const filteredQueue = useMemo(() => {
+    const isSyntheticTest = (eid: string) => eid.startsWith('EMG-BURST-');
+    if (queueFilter === 'ALL') return queue;
+    if (queueFilter === 'HISTORY') {
+      return queue.filter(
+        (q) =>
+          q.status === 'APPROVED' ||
+          q.status === 'REJECTED' ||
+          q.status === 'ESCALATED' ||
+          q.status === 'FAILED' ||
+          isSyntheticTest(q.emergencyId)
+      );
+    }
+    return queue.filter(
+      (q) =>
+        !isSyntheticTest(q.emergencyId) &&
+        (q.status === 'QUEUED' ||
+          q.status === 'ASSESSMENT_PENDING' ||
+          q.status === 'EVALUATING' ||
+          q.status === 'AWAITING_HUMAN_APPROVAL' ||
+          q.status === 'NO_MATCHING_HOSPITAL')
+    );
+  }, [queue, queueFilter]);
   const navigate = useNavigate();
   const userRole = authSession?.user.role ?? null;
   const userHospitalCode = authSession?.user.hospital_code ?? null;
@@ -25,9 +52,10 @@ export const CommandCentrePage: React.FC = () => {
   const isAdmin = userRole === 'ADMIN';
   const isHospitalAdmin = userRole === 'HOSPITAL_ADMIN';
   const canDispatch = true;
+  const canApprove = canApproveExecutions(userRole);
 
   const hospitals = report?.hospitals ?? [];
-  const totals = hospitals.reduce(
+  const totals = useMemo(() => hospitals.reduce(
     (acc, h) => {
       const o = h.observed_dispatchable_resources;
       acc.genAvail += o.available_general_beds;
@@ -39,8 +67,9 @@ export const CommandCentrePage: React.FC = () => {
       return acc;
     },
     { genAvail: 0, icuAvail: 0, ventAvail: 0, occGen: 0, occIcu: 0, occEr: 0 }
-  );
+  ), [hospitals]);
   const totalOccupiedPatients = totals.occGen + totals.occIcu + totals.occEr;
+  const visibleQueue = useMemo(() => filteredQueue.slice(0, visibleCount), [filteredQueue, visibleCount]);
 
   const pendingCount = dashboardSummary
     ? dashboardSummary.emergencies.pending_approvals
@@ -76,10 +105,12 @@ export const CommandCentrePage: React.FC = () => {
           )}
           {canDispatch && (
             <>
-              <MagneticButton variant="glass" onClick={() => enqueueBurst(8)}>
-                <Zap className="w-4 h-4 text-pink-500" />
-                Add 8 Sample Cases
-              </MagneticButton>
+              {isAdminView && (
+                <MagneticButton variant="glass" onClick={() => enqueueBurst(8)}>
+                  <Zap className="w-4 h-4 text-pink-500" />
+                  Add 8 Sample Cases
+                </MagneticButton>
+              )}
               <MagneticButton variant="primary" onClick={() => navigate('/allocation')}>
                 <Siren className="w-4 h-4" />
                 New Emergency Request
@@ -152,8 +183,8 @@ export const CommandCentrePage: React.FC = () => {
               <div className={`w-11 h-11 rounded-2xl bg-gradient-to-br ${card.tone} flex items-center justify-center`}>
                 <card.icon className="w-5 h-5" />
               </div>
-              <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-white/75 text-purple-700/75">
-                Demo Data
+              <span className={`text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full ${backendHealth?.liveBackendConnected ? 'bg-emerald-500/12 text-emerald-700' : 'bg-white/75 text-purple-700/75'}`}>
+                {backendHealth?.liveBackendConnected ? 'Live' : 'Snapshot'}
               </span>
             </div>
             <div className="mt-4 text-2xl xl:text-3xl font-extrabold text-[#241931]">{card.value}</div>
@@ -165,7 +196,7 @@ export const CommandCentrePage: React.FC = () => {
 
       {/* Main Split: Concurrent Emergency Queue + Network Status Snapshot */}
       <div className="grid xl:grid-cols-12 gap-5">
-        <GlassPanel variant="strong" reflect={false} className="xl:col-span-8 rounded-3xl p-5 sm:p-6">
+        <GlassPanel id="requests" variant="strong" reflect={false} className="xl:col-span-8 rounded-3xl p-5 sm:p-6">
           <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
             <div>
               <h2 className="text-lg font-bold text-[#241931]">Emergency Requests</h2>
@@ -173,36 +204,61 @@ export const CommandCentrePage: React.FC = () => {
                 Review recommended hospitals and approve or reject each case.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={clearCompletedQueue}
-              className="text-xs font-semibold text-purple-700 hover:text-pink-600 px-3 py-1.5 rounded-xl bg-white/70 border border-white/90 cursor-pointer transition"
-            >
-              Clear Resolved
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              {(['ACTIVE', 'HISTORY', 'ALL'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setQueueFilter(tab)}
+                  className={`text-xs font-semibold px-3 py-1.5 rounded-xl border cursor-pointer transition ${
+                    queueFilter === tab
+                      ? 'bg-[#a78bfa] text-white border-[#a78bfa]'
+                      : 'bg-white/70 text-[#564666] border-white/90 hover:bg-white'
+                  }`}
+                >
+                  {tab === 'ACTIVE' ? 'Active' : tab === 'HISTORY' ? 'History' : 'All'}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={clearCompletedQueue}
+                className="text-xs font-semibold text-purple-700 hover:text-pink-600 px-3 py-1.5 rounded-xl bg-white/70 border border-white/90 cursor-pointer transition"
+              >
+                Clear Resolved
+              </button>
+            </div>
           </div>
+
+          {error && (
+            <div className="mb-3 rounded-2xl bg-rose-500/10 border border-rose-400/30 px-4 py-2.5 text-xs text-rose-800">
+              {error}
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="text-[11px] uppercase tracking-wider text-[#7a688d] border-b border-purple-900/10">
                   <th className="py-2.5 pr-3">Emergency</th>
-                  <th className="py-2.5 pr-3">Urgency</th>
-                  <th className="py-2.5 pr-3">Department</th>
+                  <th className="py-2.5 pr-3">Severity</th>
+                  <th className="py-2.5 pr-3">Specialty</th>
                   <th className="py-2.5 pr-3">Recommended Hospital</th>
-                  <th className="py-2.5 pr-3">Status</th>
+                  <th className="py-2.5 pr-3">Confirmed Beds</th>
+                  <th className="py-2.5 pr-3">Approval</th>
                   <th className="py-2.5 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-purple-900/6 text-sm">
-                {queue.length === 0 ? (
+                {filteredQueue.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-[#7a688d] text-sm">
-                      No emergency requests yet. Submit a new request or add sample cases above.
+                    <td colSpan={7} className="py-10 text-center text-[#7a688d] text-sm">
+                      {queueFilter === 'ACTIVE'
+                        ? 'No active emergency requests right now. Submit a new request to begin coordination.'
+                        : 'No matching emergency records found.'}
                     </td>
                   </tr>
                 ) : (
-                  queue.slice(0, 12).map((item) => (
+                  visibleQueue.map((item) => (
                     <tr key={item.id} className="hover:bg-pink-50/50 transition">
                       <td className="py-3 pr-3 font-semibold text-[#241931] whitespace-nowrap">
                         {item.emergencyId}
@@ -222,48 +278,80 @@ export const CommandCentrePage: React.FC = () => {
                         </span>
                       </td>
                       <td className="py-3 pr-3 text-[#564666] capitalize whitespace-nowrap">
-                        {item.specialty.replace('_', ' ')}
+                        {item.specialty.replace(/_/g, ' ')}
                       </td>
                       <td className="py-3 pr-3 text-[#3c2c4f]">
                         {item.recommendedHospitalId ? (
                           <div>
                             <span className="font-semibold">{item.recommendedHospitalId}</span>{' '}
-                            <span className="text-xs text-[#7a688d]">({item.distanceKm} km)</span>
-                            <div className="text-[11px] text-[#7a688d] truncate max-w-[180px]">
-                              {item.compatibleCount} suitable
+                            {item.distanceKm !== null && item.distanceKm !== undefined && (
+                              <span className="text-xs text-[#7a688d]">({item.distanceKm} km)</span>
+                            )}
+                            <div className="text-[11px] text-[#7a688d] break-words max-w-[240px]">
+                              {item.recommendedHospitalName ?? `${item.compatibleCount} suitable`}
                             </div>
                           </div>
                         ) : item.status === 'EVALUATING' ? (
                           <span className="text-xs text-pink-600">Checking hospitals…</span>
+                        ) : item.status === 'ASSESSMENT_PENDING' ? (
+                          <span className="text-xs text-amber-700 font-medium">Assessment Pending</span>
+                        ) : item.status === 'NO_MATCHING_HOSPITAL' ? (
+                          <span className="text-xs text-rose-600 font-medium">No Matching Hospital</span>
                         ) : (
-                          <span className="text-xs text-rose-600">No matching hospital</span>
+                          <span className="text-xs text-amber-700 font-medium">Assessment Pending</span>
+                        )}
+                      </td>
+                      <td className="py-3 pr-3 text-xs text-[#3c2c4f] whitespace-nowrap">
+                        {item.recommendedHospitalId && item.availableGeneralBeds !== null && item.availableGeneralBeds !== undefined ? (
+                          <div className="space-y-0.5">
+                            <div>Gen: <strong>{item.availableGeneralBeds}</strong> · ICU: <strong>{item.availableIcuBeds ?? '—'}</strong></div>
+                            <div className="text-[11px] text-[#7a688d]">Vent: <strong>{item.availableVentilators ?? '—'}</strong></div>
+                          </div>
+                        ) : (
+                          <span className="text-[#7a688d]">—</span>
                         )}
                       </td>
                       <td className="py-3 pr-3 whitespace-nowrap">
-                        <span className="text-xs font-medium text-[#4a3a5c]">
-                          {friendlyStatus(item.status)}
-                        </span>
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-xs font-medium text-[#4a3a5c]">
+                            {friendlyStatus(item.approvalStatus && item.approvalStatus !== 'pending' ? item.approvalStatus : item.status)}
+                          </span>
+                          {item.bedReserved && (
+                            <span className="text-[10px] font-semibold text-emerald-700">Bed Reserved</span>
+                          )}
+                          {item.needsReassessment && !item.bedReserved && (
+                            <span className="text-[10px] font-semibold text-amber-700">Capacity Changed</span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 text-right whitespace-nowrap">
-                        {item.status === 'AWAITING_HUMAN_APPROVAL' ? (
+                        {canApprove && item.status === 'AWAITING_HUMAN_APPROVAL' ? (
                           <div className="inline-flex gap-1.5">
                             <button
                               type="button"
+                              disabled={Boolean(decisionBusyIds[item.id])}
                               onClick={() => updateEmergencyStatus(item.id, 'APPROVED')}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-500/15 text-emerald-700 text-xs font-semibold hover:bg-emerald-500/25 cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-500/15 text-emerald-700 text-xs font-semibold hover:bg-emerald-500/25 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                             >
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Approve
+                              <CheckCircle2 className="w-3.5 h-3.5" /> {decisionBusyIds[item.id] ? 'Saving…' : 'Approve'}
                             </button>
                             <button
                               type="button"
+                              disabled={Boolean(decisionBusyIds[item.id])}
                               onClick={() => updateEmergencyStatus(item.id, 'REJECTED')}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-500/12 text-rose-700 text-xs font-semibold hover:bg-rose-500/20 cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-500/12 text-rose-700 text-xs font-semibold hover:bg-rose-500/20 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                             >
                               <AlertCircle className="w-3.5 h-3.5" /> Reject
                             </button>
                           </div>
                         ) : (
-                          <span className="text-xs text-purple-300">—</span>
+                          <button
+                            type="button"
+                            onClick={() => navigate('/agents')}
+                            className="text-xs font-semibold text-[#7c5cd6] hover:underline cursor-pointer"
+                          >
+                            View
+                          </button>
                         )}
                       </td>
                     </tr>
@@ -272,6 +360,18 @@ export const CommandCentrePage: React.FC = () => {
               </tbody>
             </table>
           </div>
+          {filteredQueue.length > visibleCount && (
+            <div className="mt-4 flex items-center justify-between text-xs text-[#6d5b80]">
+              <span>Showing {visibleQueue.length} of {filteredQueue.length} requests</span>
+              <button
+                type="button"
+                onClick={() => setVisibleCount((n) => n + 15)}
+                className="px-4 py-1.5 rounded-full bg-white/80 hover:bg-white border border-white/95 font-semibold text-[#5b3cc4] cursor-pointer transition"
+              >
+                Show more
+              </button>
+            </div>
+          )}
         </GlassPanel>
 
         <GlassPanel variant="strong" reflect={false} className="xl:col-span-4 rounded-3xl p-5 sm:p-6 flex flex-col">
@@ -280,7 +380,7 @@ export const CommandCentrePage: React.FC = () => {
             <h2 className="text-lg font-bold text-[#241931]">Hospital Load Snapshot</h2>
           </div>
 
-          <div className="space-y-3 flex-1 overflow-y-auto max-h-[380px] pr-1">
+          <div className="space-y-3 flex-1 overflow-y-auto max-h-[380px] pr-1 medora-scroll">
             {hospitals.slice(0, 10).map((h) => {
               const o = h.observed_dispatchable_resources;
               const occTotal =
@@ -297,8 +397,8 @@ export const CommandCentrePage: React.FC = () => {
                       {h.profile.hospital_id} · {h.profile.hospital_name}
                     </div>
                     <div className="text-xs text-[#6d5b80] mt-0.5">
-                      <span className="font-semibold text-pink-600">{occTotal} patients</span> · Avail ICU{' '}
-                      {o.available_icu_beds} · Gen {o.available_general_beds}
+                      <span className="font-semibold text-pink-600">{occTotal} patients</span> · Open ICU{' '}
+                      {o.available_icu_beds} · General {o.available_general_beds}
                     </div>
                   </div>
                 </div>

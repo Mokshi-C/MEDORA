@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowRight, CheckCircle2, Loader2, RefreshCw, ShieldCheck, X, XCircle } from 'lucide-react';
+import { DrawerPortal } from './DrawerPortal';
 import {
   getApprovalDetail,
   getPendingApprovals,
@@ -9,14 +10,15 @@ import {
   postReplanExecution,
 } from '../lib/api';
 import { useData } from '../context/DataContext';
-import { AGENT_DISPLAY_NAMES, friendlyError, friendlyStatus } from '../lib/labels';
+import { canApproveExecutions } from '../lib/auth';
+import { AGENT_DISPLAY_NAMES, friendlyError, friendlyEventMessage, friendlyRecommendationReason, friendlyStatus } from '../lib/labels';
 
 interface DrawerProps {
   open: boolean;
   executionId: string | null;
   reviewerId: string;
   onClose: () => void;
-  onChanged?: () => void;
+  onChanged?: (executionId?: string | null) => void;
 }
 
 export const OrchestratorDrawer: React.FC<DrawerProps> = ({
@@ -82,31 +84,43 @@ export const OrchestratorDrawer: React.FC<DrawerProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex justify-end bg-purple-950/25 backdrop-blur-[2px]" onClick={onClose}>
-      <div className="w-full max-w-2xl h-full overflow-y-auto glass-panel glass-panel-strong border-l border-white/90 p-6 space-y-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-start justify-between gap-3 border-b border-purple-900/10 pb-4">
-          <div>
+    <DrawerPortal
+      open={open}
+      onClose={onClose}
+      ariaLabel="Coordination Process"
+      maxWidthClass="max-w-2xl"
+      header={
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
             <h2 className="text-xl font-bold text-[#241931]">Coordination Process</h2>
-            <p className="text-xs text-[#564666]">
+            <p className="text-xs text-[#564666] mt-0.5">
               {isAdminView ? 'Multi-Agent Orchestrator (LangGraph) — persisted execution state & handoffs' : 'See each step for this emergency request.'}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {executionId && (
               <button
                 type="button"
                 disabled={loading}
                 onClick={() => void loadWorkflow()}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-xs font-semibold text-[#4a3a5c] disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/80 hover:bg-white border border-white/90 text-xs font-semibold text-[#4a3a5c] disabled:opacity-50 cursor-pointer transition"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh Status
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">Refresh Status</span>
               </button>
             )}
-            <button type="button" onClick={onClose} className="p-2 rounded-xl bg-white/75 hover:bg-white cursor-pointer" aria-label="Close">
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-xl bg-white/80 hover:bg-white border border-white/90 text-[#241931] cursor-pointer transition"
+              aria-label="Close Coordination Process"
+            >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
+      }
+    >
 
         {loading && <div className="text-sm text-[#5b3cc4] flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading request…</div>}
         {err && <div className="rounded-xl bg-rose-500/10 text-rose-800 p-3 text-xs">{isAdminView ? err : friendlyError(err)}</div>}
@@ -152,11 +166,11 @@ export const OrchestratorDrawer: React.FC<DrawerProps> = ({
 
             <div className="space-y-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-[#6d5b80]">Steps</h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                 {Object.entries(statuses).map(([k, v]) => (
-                  <div key={k} className="rounded-xl bg-white/70 border border-white/90 px-3 py-2 flex justify-between items-center gap-2">
-                    <span className="truncate">{AGENT_DISPLAY_NAMES[k]?.staff ?? k.replace(/_/g, ' ')}</span>
-                    <span className="text-[10px] font-bold text-[#5b3cc4] shrink-0">{friendlyStatus(v)}</span>
+                  <div key={k} className="rounded-xl bg-white/75 border border-white/90 px-3 py-2.5 flex justify-between items-center gap-2">
+                    <span className="font-medium text-[#241931] break-words">{AGENT_DISPLAY_NAMES[k]?.staff ?? k.replace(/_/g, ' ')}</span>
+                    <span className="text-[10px] font-bold text-[#5b3cc4] shrink-0 text-right">{friendlyStatus(v)}</span>
                   </div>
                 ))}
               </div>
@@ -175,7 +189,7 @@ export const OrchestratorDrawer: React.FC<DrawerProps> = ({
                         <ArrowRight className="w-3 h-3 text-[#a78bfa]" />
                         <span>{AGENT_DISPLAY_NAMES[String(t.destination_agent)]?.staff ?? String(t.destination_agent).replace(/_/g, ' ')}</span>
                       </div>
-                      <div className="text-[11px] text-[#564666]">{String(t.data_transferred)}</div>
+                      <div className="text-[11px] text-[#564666]">{friendlyEventMessage(String(t.data_transferred), isAdminView)}</div>
                     </div>
                   ))}
                 </div>
@@ -217,8 +231,7 @@ export const OrchestratorDrawer: React.FC<DrawerProps> = ({
             )}
           </>
         )}
-      </div>
-    </div>
+    </DrawerPortal>
   );
 };
 
@@ -230,8 +243,7 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
   onChanged,
 }) => {
   const { isAdminView, authSession } = useData();
-  const canActOnApproval =
-    !authSession || authSession.user.role === 'ADMIN' || authSession.user.role === 'HOSPITAL_ADMIN';
+  const canActOnApproval = canApproveExecutions(authSession?.user.role);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [pending, setPending] = useState<Array<Record<string, unknown>>>([]);
@@ -302,11 +314,16 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
         const d = res.data.decision as Record<string, unknown> | undefined;
         const alt = d?.next_alternative_hospital as Record<string, unknown> | null | undefined;
         setMsg(
-          `Saved: ${friendlyStatus(String(d?.decision))} (HTTP ${res.status}).` +
-            (alt ? ` Next option: ${String(alt.hospital_id)} (${String(alt.distance_km)} km).` : '')
+          isAdminView
+            ? `Saved: ${friendlyStatus(String(d?.decision))} (HTTP ${res.status}).` +
+                (action === 'escalate' ? ' Manual action required (no external hospital contacted).' : '') +
+                (alt ? ` Next option: ${String(alt.hospital_id)} (${String(alt.distance_km)} km).` : '')
+            : `Decision saved: ${friendlyStatus(String(d?.decision))}.` +
+                (action === 'escalate' ? ' Manual action required — no external hospital was contacted automatically.' : '') +
+                (alt ? ` Next suitable hospital: ${String(alt.hospital_id)} (${String(alt.distance_km)} km away).` : '')
         );
         await loadAll(selectedId);
-        onChanged?.();
+        onChanged?.(selectedId);
       }
     } catch (e) {
       setErr(isAdminView ? (e instanceof Error ? e.message : 'Request failed.') : friendlyError(e instanceof Error ? e.message : null));
@@ -348,13 +365,17 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
       const newExec = rp.data.new_execution as Record<string, unknown> | null | undefined;
       const newHid = rp.data.new_assigned_hospital_id as string | null | undefined;
       if (newExec?.execution_id && newHid) {
-        setMsg(`New hospital found: ${newHid} (replaced ${String(rp.data.previous_hospital_id ?? 'previous')}). New execution: ${String(newExec.execution_id)} — awaiting approval.`);
+        setMsg(
+          isAdminView
+            ? `New hospital found: ${newHid} (replaced ${String(rp.data.previous_hospital_id ?? 'previous')}). New execution: ${String(newExec.execution_id)} — awaiting approval.`
+            : `Alternative hospital found: ${newHid} (replacing ${String(rp.data.previous_hospital_id ?? 'previous')}). Case Reference: ${String(newExec.execution_id)} — waiting for approval.`
+        );
         await loadAll(String(newExec.execution_id));
       } else {
         setMsg('No suitable alternative hospital found with available beds and staff.');
         await loadAll(selectedId);
       }
-      onChanged?.();
+      onChanged?.(newExec?.execution_id ? String(newExec.execution_id) : selectedId);
     } catch (e) {
       setErr(isAdminView ? (e instanceof Error ? e.message : 'Replan failed.') : 'Unable to find another hospital right now.');
     } finally {
@@ -394,36 +415,50 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
   const confirmLabels: Record<'approve' | 'reject' | 'replan' | 'escalate', string> = {
     approve: 'Approve Allocation',
     reject: 'Reject Recommendation',
-    replan: 'Request Replanning',
+    replan: isAdminView ? 'Request Replanning' : 'Find Another Hospital',
     escalate: 'Escalate Externally',
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex justify-end bg-purple-950/25 backdrop-blur-[2px]" onClick={onClose}>
-      <div className="w-full max-w-4xl h-full overflow-y-auto glass-panel glass-panel-strong border-l border-white/90 p-6 space-y-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-start justify-between gap-3 border-b border-purple-900/10 pb-4">
-          <div>
+    <DrawerPortal
+      open={open}
+      onClose={onClose}
+      ariaLabel="Approval Required"
+      maxWidthClass="max-w-4xl"
+      header={
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
             <h2 className="text-xl font-bold text-[#241931] inline-flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-[#a78bfa]" /> Approval Required
+              <ShieldCheck className="w-5 h-5 text-[#a78bfa] shrink-0" /> Approval Required
             </h2>
-            <p className="text-xs text-[#564666]">
-              Review confirmed capacity separately from +3h advisory forecasts, compare hospitals, then approve, reject, replan, or escalate.
+            <p className="text-xs text-[#564666] mt-0.5">
+              {isAdminView
+                ? 'Review confirmed capacity separately from +3h advisory forecasts, compare hospitals, then approve, reject, replan, or escalate.'
+                : 'Review current available beds separately from 3-hour estimates, compare hospitals, then approve, reject, find another hospital, or escalate.'}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               disabled={loading || Boolean(submitting)}
               onClick={() => void loadAll(selectedId)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-xs font-semibold text-[#4a3a5c] disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/80 hover:bg-white border border-white/90 text-xs font-semibold text-[#4a3a5c] disabled:opacity-50 cursor-pointer transition"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Refresh</span>
             </button>
-            <button type="button" onClick={onClose} className="p-2 rounded-xl bg-white/75 hover:bg-white cursor-pointer" aria-label="Close">
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-xl bg-white/80 hover:bg-white border border-white/90 text-[#241931] cursor-pointer transition"
+              aria-label="Close Approval Required"
+            >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
+      }
+    >
 
         {loading && <div className="text-sm text-[#5b3cc4] flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading approval queue…</div>}
         {err && <div className="rounded-xl bg-rose-500/10 border border-rose-400/30 text-rose-800 p-3 text-xs">{err}</div>}
@@ -480,12 +515,26 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
                 </div>
               )}
               <div className="text-[10px] text-[#6d5b80] flex flex-wrap gap-x-3 gap-y-1">
-                <span>Hospital window: <code>{String(detail.as_of_timestamp_utc ?? '—')}</code></span>
-                {Boolean(infMeta?.predicted_at_utc) && <span>Forecast generated: <code>{String(infMeta?.predicted_at_utc)}</code></span>}
-                {isAdminView && Boolean(infMeta?.source) && <span>Source: <strong>{String(infMeta?.source)}</strong></span>}
+                {isAdminView ? (
+                  <>
+                    <span>Hospital window: <code>{String(detail.as_of_timestamp_utc ?? '—')}</code></span>
+                    {Boolean(infMeta?.predicted_at_utc) && <span>Forecast generated: <code>{String(infMeta?.predicted_at_utc)}</code></span>}
+                    {Boolean(infMeta?.source) && <span>Source: <strong>{String(infMeta?.source)}</strong></span>}
+                  </>
+                ) : (
+                  <>
+                    <span>Hospital data updated: <strong>{detail.as_of_timestamp_utc ? `${String(detail.as_of_timestamp_utc).slice(0, 16).replace('T', ' ')} UTC` : '—'}</strong></span>
+                    {Boolean(infMeta?.predicted_at_utc) && <span>Estimates updated: <strong>{String(infMeta?.predicted_at_utc).slice(11, 16)} UTC</strong></span>}
+                  </>
+                )}
               </div>
               {Boolean(detail.recommendation_explanation) && (
-                <p className="text-[#564666] pt-1 border-t border-purple-900/10">{String(detail.recommendation_explanation)}</p>
+                <p className="text-[#564666] pt-1 border-t border-purple-900/10">
+                  {friendlyRecommendationReason(String(detail.recommendation_explanation), isAdminView, {
+                    distanceKm: comparison[0]?.distance_km as number | string | null,
+                    status: comparison[0]?.operating_status as string | null,
+                  })}
+                </p>
               )}
             </div>
 
@@ -539,10 +588,10 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
                   </div>
                   <div className="grid sm:grid-cols-3 gap-3 text-xs">
                     <div className="rounded-2xl bg-emerald-500/8 border border-emerald-500/25 p-3.5 space-y-1">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">Current Hospital Information</div>
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">Current Available Beds</div>
                       <div className="font-bold text-[#241931] truncate">{hid} · {hName}</div>
-                      <div>Open General: <strong>{fmtVal(openGen)}</strong>{openGen !== undefined && openGen !== null ? ' beds' : ''}</div>
-                      <div>Open ICU: <strong>{fmtVal(openIcu)}</strong>{openIcu !== undefined && openIcu !== null ? ' beds' : ''}</div>
+                      <div>Available General: <strong>{fmtVal(openGen)}</strong>{openGen !== undefined && openGen !== null ? ' beds' : ''}</div>
+                      <div>Available ICU: <strong>{fmtVal(openIcu)}</strong>{openIcu !== undefined && openIcu !== null ? ' beds' : ''}</div>
                       <div>
                         General Usage:{' '}
                         <strong>
@@ -560,21 +609,21 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
                       <div>Status: <strong>{activeComp.operating_status ? friendlyStatus(String(activeComp.operating_status)) : 'Data unavailable'}</strong></div>
                     </div>
                     <div className="rounded-2xl bg-[#a78bfa]/10 border border-[#a78bfa]/30 p-3.5 space-y-1">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#5b3cc4]">ML Forecasts (+3h Advisory)</div>
-                      <div>Expected Gen Usage: <strong>{fmtVal(predGen)}</strong>{predGen !== undefined && predGen !== null ? ' beds' : ''}</div>
-                      <div>Expected ICU Usage: <strong>{fmtVal(predIcu)}</strong>{predIcu !== undefined && predIcu !== null ? ' beds' : ''}</div>
-                      <div>Expected ER Demand: <strong>{predEr !== undefined && predEr !== null ? `~${String(predEr)} patients` : 'Data unavailable'}</strong></div>
-                      <div>Surge Risk: <strong>{surge ? friendlyStatus(String(surge)) : 'Data unavailable'}</strong></div>
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#5b3cc4]">Expected Hospital Demand</div>
+                      <div>Expected General Bed Usage: <strong>{fmtVal(predGen)}</strong>{predGen !== undefined && predGen !== null ? ' beds' : ''}</div>
+                      <div>Expected ICU Bed Usage: <strong>{fmtVal(predIcu)}</strong>{predIcu !== undefined && predIcu !== null ? ' beds' : ''}</div>
+                      <div>Expected Emergency Demand: <strong>{predEr !== undefined && predEr !== null ? `~${String(predEr)} patients` : 'Data unavailable'}</strong></div>
+                      <div>Hospital Demand Level: <strong>{surge ? friendlyStatus(String(surge)) : 'Data unavailable'}</strong></div>
                       {isAdminView && Boolean(activeComp.feature_hash) && (
                         <div className="text-[10px] font-mono text-[#6d5b80]">hash: {String(activeComp.feature_hash)}</div>
                       )}
                     </div>
                     <div className="rounded-2xl bg-sky-500/8 border border-sky-500/25 p-3.5 space-y-1">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-sky-800">Calculated Future Availability</div>
-                      <div>Est. Free Gen (+3h): <strong>{fmtVal(futGen)}</strong>{futGen !== undefined && futGen !== null ? ' beds' : ''}</div>
-                      <div>Est. Free ICU (+3h): <strong>{fmtVal(futIcu)}</strong>{futIcu !== undefined && futIcu !== null ? ' beds' : ''}</div>
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-sky-800">Estimated Future Bed Availability</div>
+                      <div>Estimated General Beds: <strong>{fmtVal(futGen)}</strong>{futGen !== undefined && futGen !== null ? ' beds' : ''}</div>
+                      <div>Estimated ICU Beds: <strong>{fmtVal(futIcu)}</strong>{futIcu !== undefined && futIcu !== null ? ' beds' : ''}</div>
                       <p className="text-[10px] text-[#564666] pt-1">
-                        Advisory estimate only — never replaces confirmed open capacity.
+                        Estimate only — never guaranteed availability. Always confirm open beds before transfer.
                       </p>
                     </div>
                   </div>
@@ -613,9 +662,9 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
                       <th className="py-1.5 px-1.5 bg-slate-500/6">Total ICU</th>
                       <th className="py-1.5 px-1.5 bg-slate-500/6">Occupied ICU</th>
                       <th className="py-1.5 px-1.5 bg-emerald-500/10">Open ICU</th>
-                      <th className="py-1.5 px-1.5 bg-[#a78bfa]/10">Pred Gen/ICU</th>
+                      <th className="py-1.5 px-1.5 bg-[#a78bfa]/10">{isAdminView ? 'Pred Gen/ICU' : 'Expected Gen/ICU'}</th>
                       <th className="py-1.5 px-1.5">Dist</th>
-                      <th className="py-1.5 pl-1.5">Score</th>
+                      <th className="py-1.5 pl-1.5">{isAdminView ? 'Score' : 'Match'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-purple-900/8 text-[#241931]">
@@ -626,11 +675,21 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
                       const occG = h.occupied_general_beds ?? h.current_occupied_general_beds;
                       const totI = h.operational_icu_beds ?? h.total_icu_beds;
                       const occI = h.occupied_icu_beds ?? h.current_occupied_icu_beds;
+                      const scoreNum = typeof h.total_score === 'number' ? h.total_score : Number(h.total_score);
+                      const matchText = Number.isFinite(scoreNum)
+                        ? isAdminView
+                          ? scoreNum.toFixed(4)
+                          : `${Math.round(scoreNum * 100)}%`
+                        : 'Data unavailable';
                       return (
                         <tr
                           key={hid}
                           onClick={() => setSelectedHospitalId(hid)}
-                          title={String(h.ranking_explanation ?? 'Click to inspect hospital details')}
+                          title={friendlyRecommendationReason(
+                            h.ranking_explanation ? String(h.ranking_explanation) : null,
+                            isAdminView,
+                            { distanceKm: h.distance_km as number | string | null, status: h.operating_status as string | null }
+                          )}
                           className={`cursor-pointer transition ${isSelected ? 'bg-[#a78bfa]/18 font-semibold' : 'hover:bg-[#a78bfa]/8'}`}
                         >
                           <td className="py-2 pr-2 whitespace-nowrap">
@@ -651,7 +710,7 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
                               : 'Data unavailable'}
                           </td>
                           <td className="py-2 px-1.5 whitespace-nowrap">{fmtVal(h.distance_km)} km</td>
-                          <td className="py-2 pl-1.5 whitespace-nowrap">{fmtVal(h.total_score)}</td>
+                          <td className="py-2 pl-1.5 whitespace-nowrap">{matchText}</td>
                         </tr>
                       );
                     })}
@@ -665,7 +724,7 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
               <div className="font-bold uppercase tracking-wider text-[#6d5b80]">Human Approval Decision</div>
               {!canActOnApproval && (
                 <div className="rounded-xl bg-sky-500/10 border border-sky-400/30 px-3 py-2 text-[11px] text-sky-900">
-                  You can review all details, compare hospitals, and click <strong>Request Replanning</strong> for alternatives. Final approval, rejection, and external escalation require an Administrator or Hospital Administrator.
+                  You can review all details, compare hospitals, and click <strong>{isAdminView ? 'Request Replanning' : 'Find Another Hospital'}</strong> for alternatives. Final approval and rejection require an authorized Hospital Staff Reviewer, Dispatch Coordinator, or Administrator.
                 </div>
               )}
               <div className="grid sm:grid-cols-2 gap-2">
@@ -745,7 +804,7 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7c5cd6] text-white font-semibold hover:bg-[#6a4bc2] disabled:opacity-45 cursor-pointer"
                 >
                   {submitting === 'replan' ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-                  Request Replanning
+                  {isAdminView ? 'Request Replanning' : 'Find Another Hospital'}
                 </button>
                 <button
                   type="button"
@@ -763,7 +822,7 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
               <div className="space-y-1.5 text-xs">
                 <div className="font-bold uppercase tracking-wider text-[#6d5b80]">Decision History</div>
                 {history.map((h, i) => (
-                  <div key={i} className="rounded-xl bg-white/70 border border-white/90 px-3 py-2">
+                  <div key={i} className="rounded-xl bg-white/70 border border-white/90 px-3 py-2 break-words">
                     <strong>{friendlyStatus(String(h.decision))}</strong> by {String(h.reviewer_id)} — {String(h.reason)} ({String(h.decided_at_utc).slice(11, 19)} UTC)
                   </div>
                 ))}
@@ -771,7 +830,6 @@ export const HumanApprovalDrawer: React.FC<DrawerProps> = ({
             )}
           </>
         )}
-      </div>
-    </div>
+    </DrawerPortal>
   );
 };
