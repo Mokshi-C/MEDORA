@@ -1,0 +1,31 @@
+# MediFlow AI pinned dependency manifest
+# Verified environment: C:\Users\merwi\anaconda3\python.exe (Python 3.13)
+#
+# NOTE (Windows Application Control):
+# On hosts with strict Application Control policies, compiled native binaries in
+# `ortools`, `uuid-utils`, and `meteorjson` may fail to load locally while
+# installing cleanly. Full end-to-end LangGraph + OR-Tools CP-SAT execution is
+# verified in Google Colab (Linux) or another unblocked environment.
+
+# Phase 1-3 Data, Validation & ML
+pandas==2.3.3
+numpy==2.3.5
+pydantic==2.12.4
+scikit-learn==1.7.2
+xgboost==3.5.0
+joblib==1.5.2
+
+# Phase 5 Resource Optimization (OR-Tools CP-SAT)
+ortools==9.15.6755
+
+# Phase 6 Multi-Agent Orchestration (LangGraph — no LLM SDK required)
+langgraph==1.3.6
+langchain-core==1.9.7
+langgraph-checkpoint==4.4.2
+langgraph-prebuilt==1.2.0
+langgraph-sdk==0.4.17
+langsmith==0.18.3
+xxhash==4.1.0
+ormsgpack==1.13.1
+uuid-utils==1.3.0
+meteorjson==3.13.0

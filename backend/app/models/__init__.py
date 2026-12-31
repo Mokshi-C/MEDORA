@@ -1,3 +1,8 @@
+from app.models.ai_persistence import (
+    AIExecution,
+    AIHospitalForecast,
+    ReplanningEventRecord,
+)
 from app.models.allocation import Allocation, HospitalResponse
 from app.models.ambulance import Ambulance
 from app.models.audit_log import AuditLog
@@ -24,7 +29,10 @@ from app.models.patient import Patient
 from app.models.user import User
 
 __all__ = [
+    "AIExecution",
+    "AIHospitalForecast",
     "Allocation",
+    "ReplanningEventRecord",
     "AllocationStatus",
     "Ambulance",
     "AmbulanceStatus",
