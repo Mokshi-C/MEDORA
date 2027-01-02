@@ -480,7 +480,8 @@ def verify_google_id_token(credential: str, cfg: Optional[AuthConfig] = None) ->
         raise _unauthorized("Invalid Google sign-in token.")
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
+        print(f"Google verification error: {type(exc).__name__}: {exc}")
         raise _unauthorized("Google token verification failed.")
 
     iss = str(idinfo.get("iss") or "")
