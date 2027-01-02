@@ -24,6 +24,7 @@ COPY dynamic_replanning ./dynamic_replanning
 COPY phase8_validation ./phase8_validation
 COPY integration_contract ./integration_contract
 COPY ai_engine_api ./ai_engine_api
+COPY backend/certificates ./backend/certificates
 COPY mediflow_output ./mediflow_output
 COPY hospital_intelligence_output ./hospital_intelligence_output
 COPY phase8_output ./phase8_output
